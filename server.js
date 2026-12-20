@@ -279,19 +279,11 @@ function sendRoleToClient(ws, role) {
   );
 }
 
-function generateTournamentBracket() {
-  const players = tournament.roster.filter((p) => p.connected);
-  if (players.length < 2) return false;
-
-  // Fisher-Yates shuffle for fair seeding
-  const shuffled = [...players];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
+function buildBracketRounds(players) {
+  if (!players || players.length < 2) return [];
 
   let bracketSize = 2;
-  while (bracketSize < shuffled.length) bracketSize *= 2;
+  while (bracketSize < players.length) bracketSize *= 2;
   const totalRounds = Math.log2(bracketSize);
   const firstRoundCount = bracketSize / 2;
 
@@ -319,44 +311,50 @@ function generateTournamentBracket() {
     rounds.push({ name: getRoundLabel(r, totalRounds), matches });
   }
 
-  // Spread players across Round 0 so every match has at least p1 (no double-BYE)
+  // Spread players across Round 0 in their current seeded order
   const r0 = rounds[0].matches;
   for (let i = 0; i < firstRoundCount; i++) {
     r0[i].p1 = {
-      id: shuffled[i].id,
-      profile: shuffled[i].profile,
-      avatar: shuffled[i].avatar,
-      alias: shuffled[i].alias || '',
-      name: shuffled[i].name,
+      id: players[i].id,
+      profile: players[i].profile,
+      avatar: players[i].avatar,
+      alias: players[i].alias || '',
+      name: players[i].name,
     };
   }
-  for (let i = firstRoundCount; i < shuffled.length; i++) {
+  for (let i = firstRoundCount; i < players.length; i++) {
     r0[i - firstRoundCount].p2 = {
-      id: shuffled[i].id,
-      profile: shuffled[i].profile,
-      avatar: shuffled[i].avatar,
-      alias: shuffled[i].alias || '',
-      name: shuffled[i].name,
+      id: players[i].id,
+      profile: players[i].profile,
+      avatar: players[i].avatar,
+      alias: players[i].alias || '',
+      name: players[i].name,
     };
   }
-
-  tournament.rounds = rounds;
-  tournament.active = true;
-  tournament.champion = null;
-  tournament.currentMatchId = null;
 
   // Auto-resolve BYEs in Round 0
+  const findIn = (id) => {
+    for (const r of rounds) {
+      for (const m of r.matches) {
+        if (m.id === id) return m;
+      }
+    }
+    return null;
+  };
+
   for (const m of r0) {
     if (m.p1 && !m.p2) {
       m.winner = { ...m.p1 };
       m.status = 'bye';
-      advanceWinnerToNextMatch(m);
+      if (m.nextMatchId) {
+        const nxt = findIn(m.nextMatchId);
+        if (nxt) nxt[m.nextSlot] = { ...m.winner };
+      }
     } else if (m.p1 && m.p2) {
       m.status = 'ready';
     }
   }
 
-  // Mark any Round 1+ matches that already have both slots filled (e.g. two BYEs meeting)
   for (let r = 1; r < rounds.length; r++) {
     for (const m of rounds[r].matches) {
       if (m.p1 && m.p2 && m.status === 'pending') {
@@ -365,8 +363,28 @@ function generateTournamentBracket() {
     }
   }
 
+  return rounds;
+}
+
+function shuffleRoster() {
+  for (let i = tournament.roster.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [tournament.roster[i], tournament.roster[j]] = [tournament.roster[j], tournament.roster[i]];
+  }
+}
+
+function generateTournamentBracket() {
+  const players = tournament.roster.filter((p) => p.connected);
+  if (players.length < 2) return false;
+
+  // Use the exact seeded order currently shown in the preview!
+  tournament.rounds = buildBracketRounds(players);
+  tournament.active = true;
+  tournament.champion = null;
+  tournament.currentMatchId = null;
+
   tournament.state = 'between_matches';
-  tournament.nextMatchTimer = 4.0;
+  tournament.nextMatchTimer = 10.0;
   game.phase = 'waiting';
   slots.p1 = null;
   slots.p2 = null;
@@ -543,7 +561,7 @@ function finishTournamentMatch(winnerSlot) {
   if (match.nextMatchId) {
     advanceWinnerToNextMatch(match);
     tournament.state = 'between_matches';
-    tournament.nextMatchTimer = 5.5;
+    tournament.nextMatchTimer = 10.0;
     game.phase = 'waiting';
     emitEvent('tournament_match_end', {
       matchId: match.id,
@@ -588,6 +606,7 @@ function resetTournament(keepRoster = true) {
 function serializeTournament() {
   const currentMatch = tournament.currentMatchId ? findTournamentMatch(tournament.currentMatchId) : null;
   const nextReady = tournament.state === 'between_matches' ? findNextReadyMatch() : null;
+  const onlinePlayers = tournament.roster.filter((p) => p.connected);
   return {
     active: tournament.active,
     state: tournament.state,
@@ -604,6 +623,7 @@ function serializeTournament() {
     })),
     profiles: ALLOWED_PROFILES,
     rounds: tournament.rounds,
+    previewRounds: !tournament.active ? buildBracketRounds(onlinePlayers) : [],
     currentMatchId: tournament.currentMatchId,
     currentMatch: currentMatch
       ? {
@@ -1771,6 +1791,12 @@ wss.on('connection', (ws, req) => {
         if (typeof msg.powersEnabled === 'boolean') {
           tournament.powersEnabled = msg.powersEnabled;
         }
+        break;
+      }
+
+      case 'tournament_shuffle': {
+        if (!isHost(ws) || tournament.active) break;
+        shuffleRoster();
         break;
       }
 

@@ -16,6 +16,7 @@
 
   const rosterCount = document.getElementById('a-roster-count');
   const rosterList = document.getElementById('a-roster-list');
+  const btnShuffle = document.getElementById('btn-a-shuffle');
   const btnStart = document.getElementById('btn-a-start');
   const btnNext = document.getElementById('btn-a-next');
   const liveActions = document.getElementById('a-live-actions');
@@ -38,6 +39,7 @@
   const championCard = document.getElementById('a-champion-card');
   const championName = document.getElementById('a-champion-name');
   const bracketCard = document.getElementById('a-bracket-card');
+  const bracketTitle = document.getElementById('a-bracket-title');
   const bracketEl = document.getElementById('a-bracket');
   const lbBody = document.getElementById('a-lb-body');
   const historyCard = document.getElementById('a-history-card');
@@ -73,14 +75,14 @@
     }
   }
 
-  function renderBracket(t) {
-    const hash = JSON.stringify({ rounds: t.rounds, currentMatchId: t.currentMatchId, bestOf: t.bestOf });
+  function renderBracket(rounds, t) {
+    const hash = JSON.stringify({ rounds, currentMatchId: t.currentMatchId, bestOf: t.bestOf, active: t.active });
     if (hash === lastBracketHash) return;
     lastBracketHash = hash;
 
     const showSeries = t.bestOf > 1;
     let html = '';
-    for (const round of t.rounds) {
+    for (const round of rounds) {
       html += `<div class="bracket-round">`;
       html += `<div class="bracket-round-title">${escapeHtml(round.name)}</div>`;
       html += `<div class="bracket-matches">`;
@@ -225,6 +227,8 @@
             })
             .join('');
 
+    btnShuffle.classList.toggle('hidden', t.active);
+    btnShuffle.disabled = !amHost || online < 2;
     btnStart.classList.toggle('hidden', t.active);
     btnStart.disabled = !amHost || online < 2;
 
@@ -249,7 +253,12 @@
 
     if (t.active && t.rounds.length > 0) {
       bracketCard.classList.remove('hidden');
-      renderBracket(t);
+      bracketTitle.textContent = 'Arbre du tournoi (en cours)';
+      renderBracket(t.rounds, t);
+    } else if (!t.active && t.previewRounds && t.previewRounds.length > 0) {
+      bracketCard.classList.remove('hidden');
+      bracketTitle.textContent = 'Aperçu du tirage (avant lancement)';
+      renderBracket(t.previewRounds, t);
     } else {
       bracketCard.classList.add('hidden');
     }
@@ -295,6 +304,7 @@
   btnModeTournament.addEventListener('click', () => send({ type: 'set_session_mode', mode: 'tournament' }));
   btnRestartQuick.addEventListener('click', () => send({ type: 'restart' }));
   btnRestartMatch.addEventListener('click', () => send({ type: 'restart' }));
+  btnShuffle.addEventListener('click', () => send({ type: 'tournament_shuffle' }));
   btnStart.addEventListener('click', () => send({ type: 'tournament_start' }));
   btnNext.addEventListener('click', () => send({ type: 'tournament_next_match' }));
   btnResetT.addEventListener('click', () => send({ type: 'tournament_reset' }));
