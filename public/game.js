@@ -1000,8 +1000,15 @@
     pos.y = Math.max(minY, Math.min(maxY, pos.y));
     localTarget = pos;
 
+    // Snap own mallet visual immediately to finger (zero perceived lag!)
+    const srvParalyzed = latestState?.mallets?.[pNum]?.paralyzed > 0;
+    if (!srvParalyzed) {
+      renderMallets[pNum].x = pos.x;
+      renderMallets[pNum].y = pos.y;
+    }
+
     const now = performance.now();
-    if (!force && now - lastInputSent < 11) return; // ~90 Hz cap
+    if (!force && now - lastInputSent < 6) return; // up to ~160 Hz responsiveness
     lastInputSent = now;
 
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1025,6 +1032,15 @@
 
   const endPointer = (e) => {
     if (e.pointerId === activePointerId) {
+      if (localTarget && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'input',
+            x: Math.round(localTarget.x * 10) / 10,
+            y: Math.round(localTarget.y * 10) / 10,
+          })
+        );
+      }
       activePointerId = null;
       localTarget = null;
     }
@@ -1078,14 +1094,12 @@
       rm.r += (srv.r - rm.r) * Math.min(1, dt * 16);
 
       if (p === myNum && localTarget && !(srv.paralyzed > 0)) {
-        // Blend 70% local finger + 30% authoritative server to feel instant & stay synced
-        const blendX = localTarget.x * 0.7 + srv.x * 0.3;
-        const blendY = localTarget.y * 0.7 + srv.y * 0.3;
-        rm.x += (blendX - rm.x) * Math.min(1, dt * 36);
-        rm.y += (blendY - rm.y) * Math.min(1, dt * 36);
+        // 1:1 direct finger lock for zero-lag tactile control
+        rm.x = localTarget.x;
+        rm.y = localTarget.y;
       } else {
-        rm.x += (srv.x - rm.x) * Math.min(1, dt * 26);
-        rm.y += (srv.y - rm.y) * Math.min(1, dt * 26);
+        rm.x += (srv.x - rm.x) * Math.min(1, dt * 32);
+        rm.y += (srv.y - rm.y) * Math.min(1, dt * 32);
       }
     }
 

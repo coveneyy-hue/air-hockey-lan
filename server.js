@@ -32,7 +32,7 @@ const ORB_R = 24;
 
 const MAX_PUCK_SPEED = 2050;
 const TURBO_PUCK_SPEED = 2350;
-const MAX_MALLET_SPEED = 3600;
+const MAX_MALLET_SPEED = 4800;
 const PUCK_FRICTION = 0.9945; // per 60Hz frame
 const WALL_RESTITUTION = 0.92;
 const SHIELD_RESTITUTION = 1.06;
@@ -885,8 +885,8 @@ function stepPhysics() {
     const targetX = clamp(m.tx, m.r, TABLE_W - m.r);
     const targetY = clamp(m.ty, minY, maxY);
 
-    let dx = (targetX - m.x) * 0.85;
-    let dy = (targetY - m.y) * 0.85;
+    let dx = targetX - m.x;
+    let dy = targetY - m.y;
 
     const maxFrameDist = MAX_MALLET_SPEED * DT;
     const dist = Math.hypot(dx, dy);
