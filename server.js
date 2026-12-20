@@ -122,10 +122,19 @@ let nextPuckId = 1;
 let nextPlayerId = 1;
 
 // ============================================================================
-// Persistent Inter-Tournament Stats (stats.json)
+// Persistent Inter-Tournament Stats & History (stats.json)
 // ============================================================================
+const ALLOWED_PROFILES = ['Victor', 'Lily', 'Yannick', 'Julie', 'Invité'];
 const STATS_FILE = path.join(__dirname, 'stats.json');
-let playerStats = {}; // key: lowercase name -> { name, tournamentsPlayed, tournamentsWon, matchesWon, matchesLost, goalsFor, goalsAgainst }
+let playerStats = {}; // key: lowercase profile -> { profile, lastAvatar, tournamentsPlayed, tournamentsWon, matchesWon, matchesLost, goalsFor, goalsAgainst }
+let tournamentHistory = []; // [{ date, format, winScore, championName, championProfile, players }]
+
+function normalizeProfile(raw) {
+  if (typeof raw !== 'string') return 'Invité';
+  const clean = raw.trim().toLowerCase();
+  const found = ALLOWED_PROFILES.find((p) => p.toLowerCase() === clean);
+  return found || 'Invité';
+}
 
 function loadStats() {
   try {
@@ -133,28 +142,47 @@ function loadStats() {
       const raw = fs.readFileSync(STATS_FILE, 'utf8');
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
-        playerStats = parsed;
+        if (parsed.players && typeof parsed.players === 'object') {
+          playerStats = parsed.players;
+          tournamentHistory = Array.isArray(parsed.history) ? parsed.history : [];
+        } else {
+          // Legacy format migration
+          playerStats = parsed;
+          tournamentHistory = [];
+        }
       }
     }
   } catch (err) {
     console.warn('Impossible de lire stats.json :', err.message);
     playerStats = {};
+    tournamentHistory = [];
+  }
+  // Ensure all 5 canonical profiles exist in stats
+  for (const prof of ALLOWED_PROFILES) {
+    getOrCreateStat(prof);
   }
 }
 
 function saveStats() {
   try {
-    fs.writeFileSync(STATS_FILE, JSON.stringify(playerStats, null, 2), 'utf8');
+    fs.writeFileSync(
+      STATS_FILE,
+      JSON.stringify({ players: playerStats, history: tournamentHistory.slice(0, 25) }, null, 2),
+      'utf8'
+    );
   } catch (err) {
     console.warn('Impossible de sauvegarder stats.json :', err.message);
   }
 }
 
-function getOrCreateStat(name) {
-  const key = (name || 'Anonyme').trim().toLowerCase();
+function getOrCreateStat(profile, avatar = '') {
+  const canonical = normalizeProfile(profile);
+  const key = canonical.toLowerCase();
   if (!playerStats[key]) {
     playerStats[key] = {
-      name: (name || 'Anonyme').trim(),
+      profile: canonical,
+      name: canonical,
+      lastAvatar: '',
       tournamentsPlayed: 0,
       tournamentsWon: 0,
       matchesWon: 0,
@@ -162,14 +190,17 @@ function getOrCreateStat(name) {
       goalsFor: 0,
       goalsAgainst: 0,
     };
-  } else if (name && name.trim()) {
-    playerStats[key].name = name.trim();
+  }
+  playerStats[key].profile = canonical;
+  playerStats[key].name = canonical;
+  if (avatar && avatar.trim()) {
+    playerStats[key].lastAvatar = avatar.trim().slice(0, 16);
   }
   return playerStats[key];
 }
 
 function getLeaderboard() {
-  return Object.values(playerStats)
+  return ALLOWED_PROFILES.map((prof) => getOrCreateStat(prof))
     .sort((a, b) => {
       if (b.tournamentsWon !== a.tournamentsWon) return b.tournamentsWon - a.tournamentsWon;
       if (b.matchesWon !== a.matchesWon) return b.matchesWon - a.matchesWon;
@@ -177,8 +208,7 @@ function getLeaderboard() {
       const diffA = a.goalsFor - a.goalsAgainst;
       if (diffB !== diffA) return diffB - diffA;
       return b.goalsFor - a.goalsFor;
-    })
-    .slice(0, 20);
+    });
 }
 
 loadStats();
@@ -279,10 +309,15 @@ function generateTournamentBracket() {
   // Spread players across Round 0 so every match has at least p1 (no double-BYE)
   const r0 = rounds[0].matches;
   for (let i = 0; i < firstRoundCount; i++) {
-    r0[i].p1 = { id: shuffled[i].id, name: shuffled[i].name };
+    r0[i].p1 = { id: shuffled[i].id, profile: shuffled[i].profile, avatar: shuffled[i].avatar, name: shuffled[i].name };
   }
   for (let i = firstRoundCount; i < shuffled.length; i++) {
-    r0[i - firstRoundCount].p2 = { id: shuffled[i].id, name: shuffled[i].name };
+    r0[i - firstRoundCount].p2 = {
+      id: shuffled[i].id,
+      profile: shuffled[i].profile,
+      avatar: shuffled[i].avatar,
+      name: shuffled[i].name,
+    };
   }
 
   tournament.rounds = rounds;
@@ -316,7 +351,7 @@ function generateTournamentBracket() {
   slots.p1 = null;
   slots.p2 = null;
   for (const pl of players) {
-    getOrCreateStat(pl.name).tournamentsPlayed++;
+    getOrCreateStat(pl.profile, pl.avatar).tournamentsPlayed++;
   }
   saveStats();
   for (const c of clients) {
@@ -415,10 +450,10 @@ function handleTournamentRoundWin(winnerSlot) {
   match.score1 = game.scores.p1;
   match.score2 = game.scores.p2;
 
-  // Record round goals into persistent stats
+  // Record round goals into persistent stats (keyed by canonical profile)
   if (match.p1 && match.p2) {
-    const s1 = getOrCreateStat(match.p1.name);
-    const s2 = getOrCreateStat(match.p2.name);
+    const s1 = getOrCreateStat(match.p1.profile || match.p1.name, match.p1.avatar);
+    const s2 = getOrCreateStat(match.p2.profile || match.p2.name, match.p2.avatar);
     s1.goalsFor += game.scores.p1;
     s1.goalsAgainst += game.scores.p2;
     s2.goalsFor += game.scores.p2;
@@ -457,14 +492,23 @@ function finishTournamentMatch(winnerSlot) {
   match.winner = winnerSlot === 1 ? { ...match.p1 } : { ...match.p2 };
   match.status = 'done';
 
-  // Record match win/loss into persistent stats
+  // Record match win/loss into persistent stats (keyed by canonical profile)
   if (match.p1 && match.p2) {
-    const winnerName = winnerSlot === 1 ? match.p1.name : match.p2.name;
-    const loserName = winnerSlot === 1 ? match.p2.name : match.p1.name;
-    getOrCreateStat(winnerName).matchesWon++;
-    getOrCreateStat(loserName).matchesLost++;
+    const winObj = winnerSlot === 1 ? match.p1 : match.p2;
+    const loseObj = winnerSlot === 1 ? match.p2 : match.p1;
+    getOrCreateStat(winObj.profile || winObj.name, winObj.avatar).matchesWon++;
+    getOrCreateStat(loseObj.profile || loseObj.name, loseObj.avatar).matchesLost++;
     if (!match.nextMatchId) {
-      getOrCreateStat(winnerName).tournamentsWon++;
+      getOrCreateStat(winObj.profile || winObj.name, winObj.avatar).tournamentsWon++;
+      const formatLabel = tournament.bestOf === 1 ? '1 manche' : tournament.bestOf === 3 ? '2 de 3' : '3 de 5';
+      tournamentHistory.unshift({
+        date: new Date().toLocaleDateString('fr-CA', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
+        format: `${formatLabel} (${tournament.winScore} pts)`,
+        championName: winObj.name,
+        championProfile: winObj.profile || winObj.name,
+        players: tournament.roster.map((p) => p.name),
+      });
+      if (tournamentHistory.length > 25) tournamentHistory.length = 25;
     }
     saveStats();
   }
@@ -533,9 +577,12 @@ function serializeTournament() {
     powersEnabled: tournament.powersEnabled,
     roster: tournament.roster.map((p) => ({
       id: p.id,
+      profile: p.profile,
+      avatar: p.avatar,
       name: p.name,
       connected: p.connected,
     })),
+    profiles: ALLOWED_PROFILES,
     rounds: tournament.rounds,
     currentMatchId: tournament.currentMatchId,
     currentMatch: currentMatch
@@ -559,6 +606,7 @@ function serializeTournament() {
     champion: tournament.champion,
     nextMatchTimer: Math.max(0, Math.ceil(tournament.nextMatchTimer)),
     leaderboard: getLeaderboard(),
+    history: tournamentHistory.slice(0, 12),
   };
 }
 
@@ -1338,7 +1386,7 @@ const server = http.createServer((req, res) => {
 
   if (pathname === '/api/stats') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ leaderboard: getLeaderboard() }));
+    res.end(JSON.stringify({ profiles: ALLOWED_PROFILES, leaderboard: getLeaderboard(), history: tournamentHistory }));
     return;
   }
 
@@ -1569,17 +1617,26 @@ wss.on('connection', (ws, req) => {
       }
 
       case 'tournament_register': {
-        const cleanName =
-          typeof msg.name === 'string' && msg.name.trim().length > 0
-            ? msg.name.trim().slice(0, 16)
-            : `Joueur ${tournament.roster.length + 1}`;
+        const profile = normalizeProfile(msg.profile || msg.name);
+        const avatar = typeof msg.avatar === 'string' ? msg.avatar.trim().slice(0, 16) : '';
+        const displayName = avatar || profile;
 
         // Reconnect existing player by playerId if possible
         let existing = msg.playerId ? findRosterPlayer(msg.playerId) : null;
         if (existing) {
           existing.ws = ws;
           existing.connected = true;
-          if (!tournament.active) existing.name = cleanName;
+          if (!tournament.active) {
+            // Check if switching to a profile already taken by someone else
+            const taken =
+              profile !== 'Invité' &&
+              tournament.roster.some((p) => p.id !== existing.id && p.connected && p.profile === profile);
+            if (!taken) {
+              existing.profile = profile;
+              existing.avatar = avatar;
+              existing.name = displayName;
+            }
+          }
           ws.playerId = existing.id;
 
           // If they are in the active match, re-assign their slot immediately!
@@ -1597,8 +1654,15 @@ wss.on('connection', (ws, req) => {
           }
         } else {
           if (tournament.active && tournament.state !== 'finished') {
-            // Tournament already in progress: join as spectator
             ws.send(JSON.stringify({ type: 'tournament_error', message: 'Tournoi déjà en cours (mode spectateur).' }));
+            break;
+          }
+          // Prevent duplicate registration for the 4 fixed family profiles
+          const taken =
+            profile !== 'Invité' &&
+            tournament.roster.some((p) => p.connected && p.profile === profile);
+          if (taken) {
+            ws.send(JSON.stringify({ type: 'tournament_error', message: `${profile} est déjà inscrit sur un autre téléphone.` }));
             break;
           }
           if (tournament.state === 'idle' || tournament.state === 'finished') {
@@ -1606,7 +1670,7 @@ wss.on('connection', (ws, req) => {
             tournament.active = false;
           }
           const newId = `p_${nextPlayerId++}`;
-          existing = { id: newId, name: cleanName, ws, connected: true };
+          existing = { id: newId, profile, avatar, name: displayName, ws, connected: true };
           tournament.roster.push(existing);
           ws.playerId = newId;
         }
@@ -1615,6 +1679,8 @@ wss.on('connection', (ws, req) => {
           JSON.stringify({
             type: 'registered',
             playerId: existing.id,
+            profile: existing.profile,
+            avatar: existing.avatar,
             name: existing.name,
           })
         );

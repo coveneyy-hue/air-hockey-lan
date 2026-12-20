@@ -251,7 +251,8 @@
   const tWaitHostNote = document.getElementById('t-wait-host-note');
   const tStatusText = document.getElementById('t-status-text');
   const tRegPanel = document.getElementById('t-reg-panel');
-  const tNameInput = document.getElementById('t-name-input');
+  const tAvatarInput = document.getElementById('t-avatar-input');
+  const tRegError = document.getElementById('t-reg-error');
   const btnTRegister = document.getElementById('btn-t-register');
   const btnTLeave = document.getElementById('btn-t-leave');
   const tRosterCount = document.getElementById('t-roster-count');
@@ -269,6 +270,8 @@
   const tBracketEl = document.getElementById('t-bracket');
   const tLeaderboardPanel = document.getElementById('t-leaderboard-panel');
   const tLeaderboardBody = document.getElementById('t-leaderboard-body');
+  const tHistoryPanel = document.getElementById('t-history-panel');
+  const tHistoryList = document.getElementById('t-history-list');
 
   const lobbySoundBtn = document.getElementById('lobby-sound-btn');
   const lobbyFsBtn = document.getElementById('lobby-fs-btn');
@@ -320,13 +323,15 @@
   let inGame = false;
   let currentScreen = 'lobby'; // 'lobby' | 'tournament' | 'game'
   let myPlayerId = sessionStorage.getItem('airhockey_pid') || null;
-  let myPlayerName = localStorage.getItem('airhockey_pname') || '';
-  if (myPlayerName && tNameInput) tNameInput.value = myPlayerName;
+  let myProfile = localStorage.getItem('airhockey_profile') || '';
+  let myAvatar = localStorage.getItem('airhockey_avatar') || '';
+  if (myAvatar && tAvatarInput) tAvatarInput.value = myAvatar;
   let amHost = false;
   let hasPcHost = false;
   let lastTournamentState = null;
   let lastRenderedBracketHash = '';
   let lastRenderedLbHash = '';
+  let lastRenderedHistHash = '';
   let reconnectTimer = null;
   let pingInterval = null;
 
@@ -418,8 +423,8 @@
     ws = new WebSocket(`${proto}//${window.location.host}`);
 
     ws.addEventListener('open', () => {
-      if (myPlayerId && myPlayerName) {
-        ws.send(JSON.stringify({ type: 'tournament_register', playerId: myPlayerId, name: myPlayerName }));
+      if (myPlayerId && myProfile) {
+        ws.send(JSON.stringify({ type: 'tournament_register', playerId: myPlayerId, profile: myProfile, avatar: myAvatar }));
       } else if (requestedRole) {
         ws.send(JSON.stringify({ type: 'join', role: requestedRole }));
       }
@@ -457,10 +462,20 @@
 
       if (msg.type === 'registered') {
         myPlayerId = msg.playerId;
-        myPlayerName = msg.name;
+        myProfile = msg.profile || myProfile;
+        myAvatar = msg.avatar || '';
         sessionStorage.setItem('airhockey_pid', myPlayerId);
-        localStorage.setItem('airhockey_pname', myPlayerName);
-        if (tNameInput) tNameInput.value = myPlayerName;
+        localStorage.setItem('airhockey_profile', myProfile);
+        localStorage.setItem('airhockey_avatar', myAvatar);
+        if (tAvatarInput) tAvatarInput.value = myAvatar;
+        tRegError.classList.add('hidden');
+        syncProfileButtons();
+        return;
+      }
+
+      if (msg.type === 'tournament_error') {
+        tRegError.textContent = msg.message || 'Erreur tournoi';
+        tRegError.classList.remove('hidden');
         return;
       }
 
@@ -635,6 +650,46 @@
     tBracketEl.innerHTML = html;
   }
 
+  function syncProfileButtons(roster = [], amRegistered = false) {
+    document.querySelectorAll('[data-profile]').forEach((btn) => {
+      const prof = btn.dataset.profile;
+      const takenByOther =
+        prof !== 'Invité' &&
+        roster.some((p) => p.connected && p.profile === prof && p.id !== myPlayerId);
+      btn.classList.toggle('selected', myProfile === prof);
+      btn.classList.toggle('taken', takenByOther);
+      btn.disabled = amRegistered || takenByOther;
+    });
+    if (!amRegistered) {
+      btnTRegister.disabled = !myProfile;
+    }
+  }
+
+  function renderHistory(history) {
+    if (!history || history.length === 0) {
+      tHistoryPanel.classList.add('hidden');
+      return;
+    }
+    tHistoryPanel.classList.remove('hidden');
+    const hash = JSON.stringify(history);
+    if (hash === lastRenderedHistHash) return;
+    lastRenderedHistHash = hash;
+
+    tHistoryList.innerHTML = history
+      .map(
+        (h) => `<div class="history-item">
+          <div>
+            <div class="history-champ">👑 ${escapeHtml(h.championName)}${
+          h.championName !== h.championProfile ? ` <span class="history-meta">(${escapeHtml(h.championProfile)})</span>` : ''
+        }</div>
+            <div class="history-meta">${escapeHtml(h.format)} • ${(h.players || []).map(escapeHtml).join(', ')}</div>
+          </div>
+          <div class="history-meta">${escapeHtml(h.date || '')}</div>
+        </div>`
+      )
+      .join('');
+  }
+
   function renderLeaderboard(list) {
     if (!list || list.length === 0) {
       tLeaderboardPanel.classList.add('hidden');
@@ -650,9 +705,12 @@
         const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}`;
         const diff = row.goalsFor - row.goalsAgainst;
         const diffStr = diff >= 0 ? `+${diff}` : `${diff}`;
+        const label = row.lastAvatar && row.lastAvatar !== row.name
+          ? `${escapeHtml(row.name)} <span class="history-meta">(${escapeHtml(row.lastAvatar)})</span>`
+          : escapeHtml(row.name);
         return `<tr>
           <td>${medal}</td>
-          <td>${escapeHtml(row.name)}</td>
+          <td>${label}</td>
           <td>${row.tournamentsWon}</td>
           <td>${row.matchesWon}-${row.matchesLost}</td>
           <td>${row.goalsFor} (${diffStr})</td>
@@ -746,7 +804,8 @@
       const amRegistered = Boolean(myPlayerId && t.roster.some((p) => p.id === myPlayerId));
       btnTRegister.classList.toggle('hidden', amRegistered);
       btnTLeave.classList.toggle('hidden', !amRegistered);
-      tNameInput.disabled = amRegistered;
+      tAvatarInput.disabled = amRegistered;
+      syncProfileButtons(t.roster, amRegistered);
 
       const onlineCount = t.roster.filter((p) => p.connected).length;
       tRosterCount.textContent = `${onlineCount}`;
@@ -756,10 +815,10 @@
         t.roster.length === 0
           ? `<span class="t-hint">Aucun joueur inscrit pour l'instant...</span>`
           : t.roster
-              .map(
-                (p) =>
-                  `<span class="roster-chip ${p.id === myPlayerId ? 'is-me' : ''} ${p.connected ? '' : 'offline'}"><span class="dot"></span>${escapeHtml(p.name)}</span>`
-              )
+              .map((p) => {
+                const display = p.avatar ? `${escapeHtml(p.name)} <small style="opacity:.65">(${escapeHtml(p.profile)})</small>` : escapeHtml(p.name);
+                return `<span class="roster-chip ${p.id === myPlayerId ? 'is-me' : ''} ${p.connected ? '' : 'offline'}"><span class="dot"></span>${display}</span>`;
+              })
               .join('');
     } else if (t.state === 'between_matches') {
       tStatusText.textContent = `Tournoi • ${formatLabel} (${t.winScore} pts)`;
@@ -794,6 +853,7 @@
       renderBracket(t);
     }
     renderLeaderboard(t.leaderboard);
+    renderHistory(t.history);
   }
 
   // ==========================================================================
@@ -1679,16 +1739,28 @@
     }
   });
 
+  document.querySelectorAll('[data-profile]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      sfx.unlock();
+      sfx.playClick();
+      myProfile = btn.dataset.profile;
+      tRegError.classList.add('hidden');
+      syncProfileButtons(latestState?.tournament?.roster || [], false);
+    });
+  });
+
   const sendTournamentRegister = () => {
+    if (!myProfile) return;
     sfx.unlock();
     sfx.playClick();
-    const name = (tNameInput.value || '').trim();
+    const avatar = (tAvatarInput.value || '').trim();
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'tournament_register', name, playerId: myPlayerId }));
+      ws.send(JSON.stringify({ type: 'tournament_register', profile: myProfile, avatar, playerId: myPlayerId }));
     }
   };
   btnTRegister.addEventListener('click', sendTournamentRegister);
-  tNameInput.addEventListener('keydown', (e) => {
+  tAvatarInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') sendTournamentRegister();
   });
 

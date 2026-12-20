@@ -105,11 +105,23 @@
     <div class="t-body">
       <!-- Registration Panel (shown before tournament starts) -->
       <section id="t-reg-panel" class="t-panel">
+        <div class="option-group">
+          <label class="option-title">Choisis ton profil (pour les stats & l'historique)</label>
+          <div class="profile-picker" id="t-profile-picker">
+            <button class="profile-btn" data-profile="Victor">Victor</button>
+            <button class="profile-btn" data-profile="Lily">Lily</button>
+            <button class="profile-btn" data-profile="Yannick">Yannick</button>
+            <button class="profile-btn" data-profile="Julie">Julie</button>
+            <button class="profile-btn" data-profile="Invité">Invité</button>
+          </div>
+        </div>
+
         <div class="t-reg-form">
-          <input id="t-name-input" type="text" maxlength="16" placeholder="Ton pseudo (ex. Alex)" autocomplete="off" />
-          <button id="btn-t-register" class="btn btn-primary">S'inscrire</button>
+          <input id="t-avatar-input" type="text" maxlength="16" placeholder="Avatar / Surnom optionnel (remplace le nom)" autocomplete="off" />
+          <button id="btn-t-register" class="btn btn-primary" disabled>S'inscrire</button>
           <button id="btn-t-leave" class="btn btn-ghost hidden">Quitter</button>
         </div>
+        <div id="t-reg-error" class="t-reg-error hidden"></div>
 
         <div class="t-score-row">
           <span class="option-title" style="margin:0;">Format de série :</span>
@@ -200,6 +212,15 @@
             <tbody id="t-leaderboard-body"></tbody>
           </table>
         </div>
+      </section>
+
+      <!-- Tournament History -->
+      <section id="t-history-panel" class="t-panel hidden">
+        <div class="t-roster-header">
+          <span>📜 <strong>Historique des tournois</strong></span>
+          <span class="t-hint">Derniers tournois terminés</span>
+        </div>
+        <div id="t-history-list" class="t-history-list"></div>
       </section>
     </div>
   </div>
