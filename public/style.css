@@ -1048,4 +1048,43 @@ body {
   font-weight: 800;
 }
 
+.host-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.16);
+  border: 1px solid var(--surface-border);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.host-badge.is-host {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(245, 158, 11, 0.6);
+  color: #fbbf24;
+}
+
+.score-pill:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.score-pill.active:disabled {
+  opacity: 1;
+}
+
+.t-wait-note {
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(128, 128, 128, 0.1);
+  border: 1px dashed var(--surface-border);
+}
+
+
 

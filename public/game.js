@@ -244,8 +244,11 @@
 
   const btnOpenTournament = document.getElementById('btn-open-tournament');
   const btnTBack = document.getElementById('btn-t-back');
+  const tHostBadge = document.getElementById('t-host-badge');
+  const btnClaimHost = document.getElementById('btn-claim-host');
   const btnTWatch = document.getElementById('btn-t-watch');
   const btnTReset = document.getElementById('btn-t-reset');
+  const tWaitHostNote = document.getElementById('t-wait-host-note');
   const tStatusText = document.getElementById('t-status-text');
   const tRegPanel = document.getElementById('t-reg-panel');
   const tNameInput = document.getElementById('t-name-input');
@@ -319,6 +322,8 @@
   let myPlayerId = sessionStorage.getItem('airhockey_pid') || null;
   let myPlayerName = localStorage.getItem('airhockey_pname') || '';
   if (myPlayerName && tNameInput) tNameInput.value = myPlayerName;
+  let amHost = false;
+  let hasPcHost = false;
   let lastTournamentState = null;
   let lastRenderedBracketHash = '';
   let lastRenderedLbHash = '';
@@ -440,6 +445,13 @@
         pingBadge.textContent = `${rtt} ms`;
         pingBadge.classList.toggle('warn', rtt >= 55 && rtt < 120);
         pingBadge.classList.toggle('bad', rtt >= 120);
+        return;
+      }
+
+      if (msg.type === 'host_status') {
+        amHost = Boolean(msg.isHost);
+        hasPcHost = Boolean(msg.hasPcHost);
+        updateHostControlsUI();
         return;
       }
 
@@ -649,6 +661,31 @@
       .join('');
   }
 
+  function updateHostControlsUI() {
+    tHostBadge.textContent = amHost ? '👑 Arbitre' : '🎮 Joueur';
+    tHostBadge.classList.toggle('is-host', amHost);
+
+    // Show fallback "Devenir arbitre" on phones ONLY when no PC browser is connected
+    btnClaimHost.classList.toggle('hidden', amHost || hasPcHost);
+
+    // Lock config pills to read-only for non-hosts
+    document.querySelectorAll('[data-t-score], [data-t-bestof], [data-t-powers]').forEach((b) => {
+      b.disabled = !amHost;
+    });
+
+    // Show/hide host-only action buttons
+    btnTStart.classList.toggle('hidden', !amHost);
+    tWaitHostNote.classList.toggle('hidden', amHost);
+    btnTLaunchNow.classList.toggle('hidden', !amHost);
+    btnTAgain.classList.toggle('hidden', !amHost);
+
+    const t = latestState?.tournament;
+    if (t) {
+      btnTReset.classList.toggle('hidden', !t.active || !amHost);
+      btnRestart.classList.toggle('hidden', Boolean(t.active && !amHost));
+    }
+  }
+
   function updateTournamentUI(t) {
     const prevState = lastTournamentState;
     lastTournamentState = t.state;
@@ -699,8 +736,9 @@
     const inReg = !t.active;
     tRegPanel.classList.toggle('hidden', !inReg);
     tBracketWrap.classList.toggle('hidden', inReg || t.rounds.length === 0);
-    btnTReset.classList.toggle('hidden', inReg);
+    btnTReset.classList.toggle('hidden', inReg || !amHost);
     btnTWatch.classList.toggle('hidden', !(t.active && t.state === 'match_live'));
+    btnRestart.classList.toggle('hidden', Boolean(t.active && !amHost));
 
     const formatLabel = t.bestOf === 1 ? '1 manche' : t.bestOf === 3 ? '2 de 3' : '3 de 5';
     if (inReg) {
@@ -840,7 +878,7 @@
         ? `En attente de ${p1Name}`
         : `En attente de ${p2Name}`;
       overlaySub.textContent = missing;
-      if (t && t.active && t.state === 'match_live') {
+      if (t && t.active && t.state === 'match_live' && amHost) {
         overlayForfeit.classList.remove('hidden');
         btnForfeitP1.textContent = `Forfait ${p1Name}`;
         btnForfeitP2.textContent = `Forfait ${p2Name}`;
@@ -1633,6 +1671,12 @@
   btnTWatch.addEventListener('click', () => {
     sfx.playClick();
     showScreen('game');
+  });
+  btnClaimHost.addEventListener('click', () => {
+    sfx.playClick();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'claim_host' }));
+    }
   });
 
   const sendTournamentRegister = () => {

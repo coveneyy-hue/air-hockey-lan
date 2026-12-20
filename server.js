@@ -1443,10 +1443,52 @@ function assignRole(ws, requestedRole) {
   }
 }
 
-wss.on('connection', (ws) => {
+let manualHostWs = null;
+
+function isLoopbackAddress(addr) {
+  if (!addr) return false;
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+function hasLocalPcConnected() {
+  for (const c of clients) {
+    if (c.isLocalPC && c.readyState === 1) return true;
+  }
+  return false;
+}
+
+function isHost(ws) {
+  if (!ws) return false;
+  if (ws.isLocalPC) return true;
+  if (hasLocalPcConnected()) return false;
+  return manualHostWs === ws;
+}
+
+function broadcastHostStatus() {
+  const hasPc = hasLocalPcConnected();
+  for (const c of clients) {
+    if (c.readyState === 1) {
+      c.send(
+        JSON.stringify({
+          type: 'host_status',
+          isHost: isHost(c),
+          hasPcHost: hasPc,
+          hasManualHost: Boolean(manualHostWs && manualHostWs.readyState === 1),
+        })
+      );
+    }
+  }
+}
+
+wss.on('connection', (ws, req) => {
   ws.isAlive = true;
   ws.role = 'spectator';
+  ws.isLocalPC = isLoopbackAddress(req?.socket?.remoteAddress);
   clients.add(ws);
+  if (ws.isLocalPC) {
+    manualHostWs = null; // Local PC automatically takes referee authority
+  }
+  broadcastHostStatus();
 
   ws.on('pong', () => {
     ws.isAlive = true;
@@ -1513,11 +1555,15 @@ wss.on('connection', (ws) => {
       }
 
       case 'restart': {
-        if (tournament.active && tournament.state === 'match_live') {
-          // Restart only the current tournament match
-          restartMatch();
-        } else {
-          restartMatch();
+        if (tournament.active && !isHost(ws)) break;
+        restartMatch();
+        break;
+      }
+
+      case 'claim_host': {
+        if (!hasLocalPcConnected()) {
+          manualHostWs = ws;
+          broadcastHostStatus();
         }
         break;
       }
@@ -1586,7 +1632,7 @@ wss.on('connection', (ws) => {
 
       case 'tournament_set_config':
       case 'tournament_set_score': {
-        if (tournament.active) break;
+        if (!isHost(ws) || tournament.active) break;
         if (msg.winScore !== undefined) {
           const val = parseInt(msg.winScore, 10);
           if ([3, 5, 7].includes(val)) tournament.winScore = val;
@@ -1602,6 +1648,7 @@ wss.on('connection', (ws) => {
       }
 
       case 'tournament_start': {
+        if (!isHost(ws)) break;
         if (!tournament.active) {
           const ok = generateTournamentBracket();
           if (!ok) {
@@ -1612,6 +1659,7 @@ wss.on('connection', (ws) => {
       }
 
       case 'tournament_next_match': {
+        if (!isHost(ws)) break;
         if (tournament.active && tournament.state === 'between_matches') {
           startNextTournamentMatch();
         }
@@ -1619,6 +1667,7 @@ wss.on('connection', (ws) => {
       }
 
       case 'tournament_forfeit': {
+        if (!isHost(ws)) break;
         if (tournament.active && tournament.state === 'match_live') {
           const forfeitSlot = msg.slot === 1 ? 1 : 2;
           const winnerSlot = forfeitSlot === 1 ? 2 : 1;
@@ -1628,11 +1677,13 @@ wss.on('connection', (ws) => {
       }
 
       case 'tournament_reset': {
+        if (!isHost(ws)) break;
         resetTournament(true);
         break;
       }
 
       case 'tournament_exit': {
+        if (!isHost(ws)) break;
         resetTournament(false);
         break;
       }
@@ -1644,6 +1695,10 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     clients.delete(ws);
+    if (manualHostWs === ws) manualHostWs = null;
+    if (ws.isLocalPC || manualHostWs === null) {
+      broadcastHostStatus();
+    }
     if (ws.playerId) {
       const rp = findRosterPlayer(ws.playerId);
       if (rp && rp.ws === ws) {
