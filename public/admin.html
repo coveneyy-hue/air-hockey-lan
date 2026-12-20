@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="cyber">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Console Serveur / Arbitre — Neon Air Hockey LAN</title>
+  <link rel="stylesheet" href="/style.css" />
+  <style>
+    html, body {
+      height: auto;
+      min-height: 100vh;
+      overflow-y: auto;
+      touch-action: auto;
+    }
+    .admin-shell {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .admin-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 14px 18px;
+      border-radius: 16px;
+      background: var(--surface);
+      border: 1.5px solid rgba(245, 158, 11, 0.45);
+    }
+    .admin-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .admin-brand h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 900;
+    }
+    .admin-grid {
+      display: grid;
+      grid-template-columns: 390px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 920px) {
+      .admin-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    .admin-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .admin-card {
+      background: var(--surface);
+      border: 1px solid var(--surface-border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .admin-card h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 900;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--muted);
+    }
+    .mode-switch {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .mode-btn {
+      padding: 13px 10px;
+      border-radius: 12px;
+      border: 2px solid var(--surface-border);
+      background: rgba(128, 128, 128, 0.12);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .mode-btn.active-quick {
+      border-color: var(--p1);
+      background: color-mix(in srgb, var(--p1) 22%, transparent);
+    }
+    .mode-btn.active-tournament {
+      border-color: #f59e0b;
+      background: rgba(245, 158, 11, 0.22);
+    }
+    .admin-actions-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .live-score-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      border-radius: 14px;
+      background: rgba(128, 128, 128, 0.12);
+      border: 1px solid var(--surface-border);
+    }
+    .live-side {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .live-side.right { text-align: right; }
+    .live-name { font-size: 14px; font-weight: 800; }
+    .live-pts { font-size: 30px; font-weight: 900; font-variant-numeric: tabular-nums; }
+    .live-mid { text-align: center; }
+    .admin-warning {
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: rgba(239, 68, 68, 0.16);
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      color: #fca5a5;
+      font-size: 13px;
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <div class="admin-shell">
+    <header class="admin-topbar">
+      <div class="admin-brand">
+        <span class="host-badge is-host" id="admin-auth-badge">👑 CONSOLE SERVEUR / ARBITRE</span>
+        <h1>Neon Air Hockey LAN</h1>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <a href="/" target="_blank" class="btn btn-sm btn-ghost" style="text-decoration:none;">📺 Ouvrir vue TV / Joueur</a>
+        <span id="admin-conn-badge" class="ping-badge">CONNECTÉ</span>
+      </div>
+    </header>
+
+    <div id="admin-not-host-warn" class="admin-warning hidden">
+      ⚠️ Cette page doit être ouverte depuis le PC local (<code>http://localhost:4040/admin</code>) pour contrôler le serveur.
+    </div>
+
+    <div class="admin-grid">
+      <!-- LEFT COLUMN: CONTROLS & QR -->
+      <div class="admin-col">
+        <section class="admin-card">
+          <h2>1. Mode de jeu (imposé à tous)</h2>
+          <div class="mode-switch">
+            <button id="btn-mode-quick" class="mode-btn active-quick">⚡ Match Rapide (1v1)</button>
+            <button id="btn-mode-tournament" class="mode-btn">🏆 Mode Tournoi</button>
+          </div>
+          <div id="mode-desc" class="t-hint">
+            Les téléphones et la TV basculent automatiquement dans le mode sélectionné ici.
+          </div>
+        </section>
+
+        <!-- QUICK MATCH CONTROLS -->
+        <section id="admin-quick-panel" class="admin-card">
+          <h2>2. Match Rapide (1 vs 1)</h2>
+          <div class="status-row">
+            <div class="slot-pill" id="a-slot-p1">
+              <span class="dot"></span>
+              <span class="slot-label">Joueur 1</span>
+              <span class="slot-state">Libre</span>
+            </div>
+            <div class="slot-pill" id="a-slot-p2">
+              <span class="dot"></span>
+              <span class="slot-label">Joueur 2</span>
+              <span class="slot-state">Libre</span>
+            </div>
+          </div>
+          <button id="btn-a-restart-quick" class="btn btn-primary">↻ Redémarrer le match</button>
+        </section>
+
+        <!-- TOURNAMENT CONTROLS -->
+        <section id="admin-tournament-panel" class="admin-card hidden">
+          <h2>2. Réglages & Arbitrage du Tournoi</h2>
+
+          <div class="t-score-row">
+            <span class="option-title" style="margin:0;">Format de série :</span>
+            <div class="t-score-pills">
+              <button class="score-pill active" data-t-bestof="1">1 manche</button>
+              <button class="score-pill" data-t-bestof="3">2 de 3</button>
+              <button class="score-pill" data-t-bestof="5">3 de 5</button>
+            </div>
+          </div>
+
+          <div class="t-score-row">
+            <span class="option-title" style="margin:0;">Points par manche :</span>
+            <div class="t-score-pills">
+              <button class="score-pill" data-t-score="3">3 pts</button>
+              <button class="score-pill active" data-t-score="5">5 pts</button>
+              <button class="score-pill" data-t-score="7">7 pts</button>
+            </div>
+          </div>
+
+          <div class="t-score-row">
+            <span class="option-title" style="margin:0;">Pouvoirs spéciaux :</span>
+            <div class="t-score-pills">
+              <button class="score-pill active" data-t-powers="on">⚡ Activés</button>
+              <button class="score-pill" data-t-powers="off">Classique</button>
+            </div>
+          </div>
+
+          <div class="t-roster-header" style="margin-top:4px;">
+            <span>Joueurs inscrits (<strong id="a-roster-count">0</strong>)</span>
+            <span class="t-hint">Min. 2 joueurs</span>
+          </div>
+          <div id="a-roster-list" class="t-roster-list"></div>
+
+          <button id="btn-a-start" class="btn btn-tournament btn-lg" disabled>🚀 Lancer le Tournoi</button>
+          <button id="btn-a-next" class="btn btn-primary hidden">▶ Lancer le match suivant maintenant</button>
+
+          <div id="a-live-actions" class="admin-actions-grid hidden">
+            <button id="btn-a-restart-match" class="btn btn-sm btn-ghost">↻ Redémarrer manche</button>
+            <button id="btn-a-reset-t" class="btn btn-sm btn-ghost">🔄 Nouveau tournoi</button>
+            <button id="btn-a-forfeit1" class="btn btn-sm btn-ghost">Forfait J1</button>
+            <button id="btn-a-forfeit2" class="btn btn-sm btn-ghost">Forfait J2</button>
+          </div>
+
+          <button id="btn-a-new-after" class="btn btn-primary hidden">🔄 Préparer un nouveau tournoi</button>
+        </section>
+
+        <!-- QR CODE & LAN -->
+        <section class="admin-card">
+          <h2>Connexion Téléphones & TV (Wi-Fi)</h2>
+          <div class="lan-panel">
+            <div class="qr-wrap" style="width:110px; height:110px;">
+              <img id="a-qr-img" alt="QR Code Wi-Fi" />
+            </div>
+            <div class="lan-info">
+              <div class="lan-title">Adresse pour les joueurs & TV</div>
+              <code id="a-lan-url">Chargement...</code>
+              <div class="lan-hint">Scanne ce QR code : les téléphones et la TV suivent automatiquement le mode choisi ci-dessus.</div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT COLUMN: LIVE MATCH, BRACKET, STATS & HISTORY -->
+      <div class="admin-col">
+        <section class="admin-card">
+          <h2>Match en direct</h2>
+          <div class="live-score-banner">
+            <div class="live-side">
+              <span class="live-name" id="a-p1-name" style="color:var(--p1)">Joueur 1</span>
+              <span class="live-pts" id="a-p1-score" style="color:var(--p1)">0</span>
+            </div>
+            <div class="live-mid">
+              <div id="a-phase-label" style="font-weight:900; font-size:14px;">En attente</div>
+              <div id="a-series-label" class="t-hint"></div>
+            </div>
+            <div class="live-side right">
+              <span class="live-name" id="a-p2-name" style="color:var(--p2)">Joueur 2</span>
+              <span class="live-pts" id="a-p2-score" style="color:var(--p2)">0</span>
+            </div>
+          </div>
+        </section>
+
+        <section id="a-champion-card" class="t-champion-banner hidden" style="max-width:none;">
+          <div class="champion-crown">👑</div>
+          <div class="champion-label">CHAMPION DU TOURNOI</div>
+          <div id="a-champion-name" class="champion-name">—</div>
+        </section>
+
+        <section id="a-bracket-card" class="admin-card hidden">
+          <h2>Arbre du tournoi</h2>
+          <div class="t-bracket-wrap" style="padding-bottom:4px;">
+            <div id="a-bracket" class="t-bracket"></div>
+          </div>
+        </section>
+
+        <section class="admin-card">
+          <h2>📊 Classement inter-tournois (Victor, Lily, Yannick, Julie, Invité)</h2>
+          <div class="lb-table-wrap">
+            <table class="lb-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Joueur</th>
+                  <th>🏆</th>
+                  <th>V-D</th>
+                  <th>Buts</th>
+                </tr>
+              </thead>
+              <tbody id="a-lb-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="a-history-card" class="admin-card hidden">
+          <h2>📜 Historique des tournois</h2>
+          <div id="a-history-list" class="t-history-list"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="/admin.js"></script>
+</body>
+</html>

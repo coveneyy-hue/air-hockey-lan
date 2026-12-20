@@ -504,6 +504,15 @@
       if (msg.type === 'state') {
         latestState = msg;
         updateLobbySlots(msg.players);
+        // Sync screen automatically with the global mode chosen on the PC Server (/admin)
+        const mode = msg.sessionMode || 'quick';
+        btnOpenTournament.classList.toggle('hidden', mode !== 'tournament');
+        btnTBack.classList.toggle('hidden', mode === 'tournament');
+        if (mode === 'tournament' && currentScreen === 'lobby') {
+          showScreen('tournament');
+        } else if (mode === 'quick' && currentScreen === 'tournament') {
+          showScreen('lobby');
+        }
         if (msg.tournament) {
           updateTournamentUI(msg.tournament);
         }

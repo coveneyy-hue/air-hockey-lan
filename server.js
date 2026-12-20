@@ -120,6 +120,7 @@ const slots = {
 
 let nextPuckId = 1;
 let nextPlayerId = 1;
+let sessionMode = 'quick'; // 'quick' | 'tournament' — controlled exclusively by the Server/Referee page (/admin)
 
 // ============================================================================
 // Persistent Inter-Tournament Stats & History (stats.json)
@@ -1296,6 +1297,7 @@ function buildStatePacket() {
   return JSON.stringify({
     type: 'state',
     t: Date.now(),
+    sessionMode,
     phase: game.phase,
     countdown: Math.max(0, Math.ceil(game.countdownTimer)),
     scores: game.scores,
@@ -1410,6 +1412,9 @@ const server = http.createServer((req, res) => {
   }
 
   let filePath = pathname === '/' ? '/index.html' : pathname;
+  if (pathname === '/admin' || pathname === '/serveur') {
+    filePath = '/admin.html';
+  }
   // Prevent directory traversal
   const resolved = path.normalize(path.join(PUBLIC_DIR, filePath));
   if (!resolved.startsWith(PUBLIC_DIR)) {
@@ -1612,6 +1617,30 @@ wss.on('connection', (ws, req) => {
         if (!hasLocalPcConnected()) {
           manualHostWs = ws;
           broadcastHostStatus();
+        }
+        break;
+      }
+
+      case 'set_session_mode': {
+        if (!isHost(ws)) break;
+        const target = msg.mode === 'tournament' ? 'tournament' : 'quick';
+        if (target === 'tournament') {
+          sessionMode = 'tournament';
+          if (!tournament.active) {
+            tournament.state = 'registration';
+            slots.p1 = null;
+            slots.p2 = null;
+            game.phase = 'waiting';
+            for (const c of clients) {
+              sendRoleToClient(c, 'spectator');
+            }
+          }
+        } else {
+          sessionMode = 'quick';
+          resetTournament(false);
+          for (const c of clients) {
+            sendRoleToClient(c, 'spectator');
+          }
         }
         break;
       }
@@ -1827,6 +1856,7 @@ async function start() {
     console.log('==============================================================');
     console.log('   🏒  NEON AIR HOCKEY LAN — SERVEUR AUTORITAIRE (60 Hz)  🏒');
     console.log('==============================================================');
+    console.log(`  Console Arbitre (PC)  : http://localhost:${PORT}/admin`);
     console.log(`  URL locale (PC)       : http://localhost:${PORT}`);
     console.log(`  URL Wi-Fi (Android)   : ${serverUrl}`);
     if (localIPs.length > 1) {
