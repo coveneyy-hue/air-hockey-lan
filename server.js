@@ -30,9 +30,10 @@ const MAIN_PUCK_R = 23;
 const MINI_PUCK_R = 16;
 const ORB_R = 24;
 
-const MAX_PUCK_SPEED = 1480;
-const TURBO_PUCK_SPEED = 1780;
-const PUCK_FRICTION = 0.9955; // per 60Hz frame
+const MAX_PUCK_SPEED = 2050;
+const TURBO_PUCK_SPEED = 2350;
+const MAX_MALLET_SPEED = 3600;
+const PUCK_FRICTION = 0.9945; // per 60Hz frame
 const WALL_RESTITUTION = 0.92;
 const SHIELD_RESTITUTION = 1.06;
 const WIN_SCORE = 7;
@@ -114,6 +115,11 @@ function createMallet(player) {
     y: player === 1 ? TABLE_H * 0.8 : TABLE_H * 0.2,
     tx: TABLE_W / 2, // target x from touch input
     ty: player === 1 ? TABLE_H * 0.8 : TABLE_H * 0.2,
+    lastInputX: TABLE_W / 2,
+    lastInputY: player === 1 ? TABLE_H * 0.8 : TABLE_H * 0.2,
+    lastInputTime: 0,
+    swipeVx: 0,
+    swipeVy: 0,
     vx: 0,
     vy: 0,
     r: BASE_MALLET_R,
@@ -346,36 +352,60 @@ function resolveCirclePostCollision(puck, postX, postY) {
 function stepPhysics() {
   const frameFriction = Math.pow(PUCK_FRICTION, 1 / SUBSTEPS);
 
+  // Pre-compute constant mallet velocity for this 60 Hz frame so all 6 substeps
+  // share the true strike velocity (no exponential velocity drop-off mid-frame).
+  const malletSubStep = { 1: { dx: 0, dy: 0 }, 2: { dx: 0, dy: 0 } };
+  for (const p of [1, 2]) {
+    const m = game.mallets[p];
+    const minY = p === 1 ? TABLE_H / 2 + m.r : m.r;
+    const maxY = p === 1 ? TABLE_H - m.r : TABLE_H / 2 - m.r;
+    const targetX = clamp(m.tx, m.r, TABLE_W - m.r);
+    const targetY = clamp(m.ty, minY, maxY);
+
+    let dx = (targetX - m.x) * 0.85;
+    let dy = (targetY - m.y) * 0.85;
+
+    const maxFrameDist = MAX_MALLET_SPEED * DT;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxFrameDist) {
+      const ratio = maxFrameDist / dist;
+      dx *= ratio;
+      dy *= ratio;
+    }
+
+    malletSubStep[p].dx = dx / SUBSTEPS;
+    malletSubStep[p].dy = dy / SUBSTEPS;
+
+    // Decay tracked swipe velocity gently so fast flicks keep momentum across packet jitter
+    m.swipeVx *= 0.82;
+    m.swipeVy *= 0.82;
+  }
+
   for (let s = 0; s < SUBSTEPS; s++) {
-    // 1. Move mallets smoothly toward target positions
+    // 1. Advance mallets evenly across substeps
     for (const p of [1, 2]) {
       const m = game.mallets[p];
       const minY = p === 1 ? TABLE_H / 2 + m.r : m.r;
       const maxY = p === 1 ? TABLE_H - m.r : TABLE_H / 2 - m.r;
-      const targetX = clamp(m.tx, m.r, TABLE_W - m.r);
-      const targetY = clamp(m.ty, minY, maxY);
 
       const prevX = m.x;
       const prevY = m.y;
+      m.x = clamp(m.x + malletSubStep[p].dx, m.r, TABLE_W - m.r);
+      m.y = clamp(m.y + malletSubStep[p].dy, minY, maxY);
 
-      // High-responsiveness lerp capped by max mallet speed so it can't tunnel
-      const lerpFactor = 0.42;
-      let nextX = m.x + (targetX - m.x) * lerpFactor;
-      let nextY = m.y + (targetY - m.y) * lerpFactor;
+      const stepVx = (m.x - prevX) / SUB_DT;
+      const stepVy = (m.y - prevY) / SUB_DT;
 
-      const maxStep = 2400 * SUB_DT;
-      const stepDx = nextX - m.x;
-      const stepDy = nextY - m.y;
-      const stepDist = Math.hypot(stepDx, stepDy);
-      if (stepDist > maxStep) {
-        nextX = m.x + (stepDx / stepDist) * maxStep;
-        nextY = m.y + (stepDy / stepDist) * maxStep;
+      // Use the stronger of geometric step velocity and recent swipe velocity
+      const stepSpd = Math.hypot(stepVx, stepVy);
+      const swipeSpd = Math.hypot(m.swipeVx, m.swipeVy);
+      if (swipeSpd > stepSpd) {
+        m.vx = stepVx * 0.35 + m.swipeVx * 0.65;
+        m.vy = stepVy * 0.35 + m.swipeVy * 0.65;
+      } else {
+        m.vx = stepVx;
+        m.vy = stepVy;
       }
-
-      m.x = clamp(nextX, m.r, TABLE_W - m.r);
-      m.y = clamp(nextY, minY, maxY);
-      m.vx = (m.x - prevX) / SUB_DT;
-      m.vy = (m.y - prevY) / SUB_DT;
     }
 
     // 2. Move & collide each puck
@@ -509,28 +539,35 @@ function stepPhysics() {
 
           if (velAlongNormal < 0) {
             const isXL = game.activePowers[p]?.type === 'xl_mallet';
-            const restitution = isXL ? 0.98 : 0.88;
-            const powerMult = isXL ? 1.22 : 1.0;
+            const malletSpd = Math.hypot(m.vx, m.vy);
+            // Strike intensity from 0 (soft block) to 1 (hard smash)
+            const strikeForce = clamp(malletSpd / 1600, 0, 1);
+
+            // Soft touches stay controlled; hard strikes transfer extra kinetic punch
+            const restitution = (isXL ? 0.96 : 0.84) + strikeForce * 0.24;
+            const powerMult = (isXL ? 1.24 : 1.0) * (1.0 + strikeForce * 0.35);
 
             const impulse = -(1 + restitution) * velAlongNormal;
-            pk.vx += nx * impulse * powerMult + m.vx * 0.35 * powerMult;
-            pk.vy += ny * impulse * powerMult + m.vy * 0.35 * powerMult;
+            pk.vx += nx * impulse * powerMult + m.vx * (0.28 + strikeForce * 0.32);
+            pk.vy += ny * impulse * powerMult + m.vy * (0.28 + strikeForce * 0.32);
 
-            // Ensure a minimum crisp bounce speed when actively struck
-            const newSpd = Math.hypot(pk.vx, pk.vy);
-            const malletSpd = Math.hypot(m.vx, m.vy);
-            if (malletSpd > 80 && newSpd < 340) {
-              pk.vx = nx * 360;
-              pk.vy = ny * 360;
-            }
+            // Prevent double-accelerating on the very next substep by slightly damping swipe memory
+            m.swipeVx *= 0.45;
+            m.swipeVy *= 0.45;
 
             pk.lastTouchedBy = p;
+
+            const impactIntensity = clamp(
+              (Math.abs(velAlongNormal) * 0.65 + malletSpd * 0.55) / 1450,
+              0.12,
+              1
+            );
 
             emitEvent('paddle_hit', {
               player: p,
               x: m.x + nx * m.r,
               y: m.y + ny * m.r,
-              intensity: clamp((Math.abs(velAlongNormal) + malletSpd * 0.5) / 1100, 0.25, 1),
+              intensity: impactIntensity,
             });
           }
 
@@ -876,9 +913,35 @@ wss.on('connection', (ws) => {
         if (ws.role !== 'p1' && ws.role !== 'p2') return;
         const pNum = ws.role === 'p1' ? 1 : 2;
         if (typeof msg.x === 'number' && typeof msg.y === 'number' && Number.isFinite(msg.x) && Number.isFinite(msg.y)) {
-          game.mallets[pNum].tx = msg.x;
-          game.mallets[pNum].ty = msg.y;
-          game.mallets[pNum].active = true;
+          const m = game.mallets[pNum];
+          const now = Date.now();
+          const dtSec = (now - m.lastInputTime) / 1000;
+
+          if (m.lastInputTime > 0 && dtSec > 0.004 && dtSec < 0.085) {
+            const rawVx = (msg.x - m.lastInputX) / Math.max(dtSec, 0.01);
+            const rawVy = (msg.y - m.lastInputY) / Math.max(dtSec, 0.01);
+            const spd = Math.hypot(rawVx, rawVy);
+            let cvx = rawVx;
+            let cvy = rawVy;
+            if (spd > MAX_MALLET_SPEED) {
+              const r = MAX_MALLET_SPEED / spd;
+              cvx *= r;
+              cvy *= r;
+            }
+            // Smoothly blend new swipe velocity
+            m.swipeVx = m.swipeVx * 0.3 + cvx * 0.7;
+            m.swipeVy = m.swipeVy * 0.3 + cvy * 0.7;
+          } else {
+            m.swipeVx = 0;
+            m.swipeVy = 0;
+          }
+
+          m.lastInputX = msg.x;
+          m.lastInputY = msg.y;
+          m.lastInputTime = now;
+          m.tx = msg.x;
+          m.ty = msg.y;
+          m.active = true;
         }
         break;
       }

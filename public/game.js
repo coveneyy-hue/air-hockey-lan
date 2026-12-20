@@ -575,10 +575,14 @@
       switch (ev.type) {
         case 'paddle_hit': {
           const col = ev.player === 1 ? theme.p1 : theme.p2;
-          spawnParticles(ev.x, ev.y, col, Math.round(8 + ev.intensity * 12), 240 + ev.intensity * 180);
-          spawnShockwave(ev.x, ev.y, col, 40 + ev.intensity * 35);
-          screenShake = Math.max(screenShake, ev.intensity * 6);
-          sfx.playPaddleHit(ev.intensity);
+          const intense = ev.intensity || 0.5;
+          spawnParticles(ev.x, ev.y, col, Math.round(5 + intense * 22), 180 + intense * 320);
+          if (intense > 0.72) {
+            spawnParticles(ev.x, ev.y, '#ffffff', Math.round(intense * 10), 260 + intense * 220);
+          }
+          spawnShockwave(ev.x, ev.y, col, 28 + intense * 68);
+          screenShake = Math.max(screenShake, intense > 0.35 ? intense * 9 : 0);
+          sfx.playPaddleHit(intense);
           break;
         }
         case 'wall_hit': {
