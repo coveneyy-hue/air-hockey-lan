@@ -38,6 +38,12 @@ const WALL_RESTITUTION = 0.92;
 const SHIELD_RESTITUTION = 1.06;
 const WIN_SCORE = 7;
 
+const LASER_CYCLE = 1.1; // seconds per on/off pulse cycle
+const LASER_CHARGE_END = 0.42; // 0..0.42s: targeting sight, 0.42..0.82s: LIVE beam, 0.82..1.1s: off
+const LASER_FIRE_END = 0.82;
+const LASER_HALF_WIDTH = 10;
+const LASER_STUN_DURATION = 3.0; // seconds opponent controller is paralyzed
+
 const POWERUPS = {
   xl_mallet: {
     id: 'xl_mallet',
@@ -53,6 +59,11 @@ const POWERUPS = {
     id: 'multi_puck',
     name: 'Multi-rondelle',
     duration: 7.0,
+  },
+  laser: {
+    id: 'laser',
+    name: 'Rayon Laser',
+    duration: 5.5,
   },
 };
 const POWERUP_KEYS = Object.keys(POWERUPS);
@@ -123,6 +134,7 @@ function createMallet(player) {
     vx: 0,
     vy: 0,
     r: BASE_MALLET_R,
+    destroyedTimer: 0,
     active: false,
   };
 }
@@ -185,6 +197,8 @@ function clearPowers() {
   game.activePowers[2] = null;
   game.mallets[1].r = BASE_MALLET_R;
   game.mallets[2].r = BASE_MALLET_R;
+  game.mallets[1].destroyedTimer = 0;
+  game.mallets[2].destroyedTimer = 0;
   game.orb = null;
   game.orbSpawnTimer = 6.5;
 }
@@ -246,6 +260,8 @@ function activatePower(player, type, orbX, orbY) {
     name: def.name,
     remaining: def.duration,
     duration: def.duration,
+    elapsed: 0,
+    laserPhase: type === 'laser' ? 'charging' : null,
   };
 
   if (type === 'xl_mallet') {
@@ -283,10 +299,24 @@ function activatePower(player, type, orbX, orbY) {
 }
 
 function updatePowers(dt) {
+  // Update destroyed mallet timers
+  for (const p of [1, 2]) {
+    const m = game.mallets[p];
+    if (m.destroyedTimer > 0) {
+      m.destroyedTimer -= dt;
+      if (m.destroyedTimer <= 0) {
+        m.destroyedTimer = 0;
+        emitEvent('mallet_recovered', { player: p, x: m.x, y: m.y });
+      }
+    }
+  }
+
   for (const p of [1, 2]) {
     const active = game.activePowers[p];
     if (!active) continue;
     active.remaining -= dt;
+    active.elapsed = (active.elapsed || 0) + dt;
+
     if (active.remaining <= 0) {
       const endedType = active.type;
       game.activePowers[p] = null;
@@ -300,6 +330,49 @@ function updatePowers(dt) {
         }
       }
       emitEvent('powerup_end', { player: p, powerType: endedType });
+      continue;
+    }
+
+    // Pulsed Laser logic ("laser coupé")
+    if (active.type === 'laser') {
+      const shooter = game.mallets[p];
+      const other = p === 1 ? 2 : 1;
+      const opp = game.mallets[other];
+
+      if (shooter.destroyedTimer > 0) {
+        active.laserPhase = 'off';
+        continue;
+      }
+
+      const prevPhase = active.laserPhase;
+      const cyclePos = active.elapsed % LASER_CYCLE;
+      let nextPhase = 'off';
+      if (cyclePos < LASER_CHARGE_END) nextPhase = 'charging';
+      else if (cyclePos < LASER_FIRE_END) nextPhase = 'firing';
+
+      active.laserPhase = nextPhase;
+
+      if (prevPhase !== 'firing' && nextPhase === 'firing') {
+        emitEvent('laser_fire', { player: p, x: shooter.x, y: shooter.y });
+      }
+
+      if (nextPhase === 'firing' && opp.destroyedTimer <= 0) {
+        if (Math.abs(opp.x - shooter.x) < opp.r + LASER_HALF_WIDTH) {
+          opp.destroyedTimer = LASER_STUN_DURATION;
+          opp.vx = 0;
+          opp.vy = 0;
+          opp.swipeVx = 0;
+          opp.swipeVy = 0;
+          game.activePowers[p] = null; // Consume laser on confirmed hit
+          emitEvent('mallet_paralyzed', {
+            victim: other,
+            attacker: p,
+            x: opp.x,
+            y: opp.y,
+            duration: LASER_STUN_DURATION,
+          });
+        }
+      }
     }
   }
 
@@ -357,6 +430,13 @@ function stepPhysics() {
   const malletSubStep = { 1: { dx: 0, dy: 0 }, 2: { dx: 0, dy: 0 } };
   for (const p of [1, 2]) {
     const m = game.mallets[p];
+    if (m.destroyedTimer > 0) {
+      m.vx = 0;
+      m.vy = 0;
+      m.swipeVx = 0;
+      m.swipeVy = 0;
+      continue;
+    }
     const minY = p === 1 ? TABLE_H / 2 + m.r : m.r;
     const maxY = p === 1 ? TABLE_H - m.r : TABLE_H / 2 - m.r;
     const targetX = clamp(m.tx, m.r, TABLE_W - m.r);
@@ -514,7 +594,7 @@ function stepPhysics() {
       resolveCirclePostCollision(pk, GOAL_LEFT, TABLE_H);
       resolveCirclePostCollision(pk, GOAL_RIGHT, TABLE_H);
 
-      // Mallet-Puck collisions
+      // Mallet-Puck collisions (paralyzed mallet stays solid on the table, just frozen in place)
       for (const p of [1, 2]) {
         const m = game.mallets[p];
         const dx = pk.x - m.x;
@@ -643,8 +723,10 @@ function handleGoal(scorer, x, y) {
   if (scorer === 1) game.scores.p1++;
   else game.scores.p2++;
 
-  // Clear bonus pucks on goal for a clean face-off
+  // Clear bonus pucks and restore any destroyed mallets on goal
   game.pucks = game.pucks.filter((pk) => !pk.isBonus);
+  game.mallets[1].destroyedTimer = 0;
+  game.mallets[2].destroyedTimer = 0;
 
   emitEvent('goal', {
     scorer,
@@ -719,11 +801,13 @@ function buildStatePacket() {
         x: Math.round(game.mallets[1].x * 10) / 10,
         y: Math.round(game.mallets[1].y * 10) / 10,
         r: game.mallets[1].r,
+        paralyzed: Math.max(0, Math.round(game.mallets[1].destroyedTimer * 100) / 100),
       },
       2: {
         x: Math.round(game.mallets[2].x * 10) / 10,
         y: Math.round(game.mallets[2].y * 10) / 10,
         r: game.mallets[2].r,
+        paralyzed: Math.max(0, Math.round(game.mallets[2].destroyedTimer * 100) / 100),
       },
     },
     pucks: game.pucks.map((pk) => ({
@@ -751,6 +835,7 @@ function buildStatePacket() {
             name: game.activePowers[1].name,
             remaining: Math.max(0, Math.round(game.activePowers[1].remaining * 100) / 100),
             duration: game.activePowers[1].duration,
+            laserPhase: game.activePowers[1].laserPhase || null,
           }
         : null,
       2: game.activePowers[2]
@@ -759,6 +844,7 @@ function buildStatePacket() {
             name: game.activePowers[2].name,
             remaining: Math.max(0, Math.round(game.activePowers[2].remaining * 100) / 100),
             duration: game.activePowers[2].duration,
+            laserPhase: game.activePowers[2].laserPhase || null,
           }
         : null,
     },

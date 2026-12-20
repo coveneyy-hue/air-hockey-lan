@@ -93,6 +93,7 @@
     xl_mallet: { icon: '🔷', label: 'Maillet XL', color: '#38bdf8', short: 'XL' },
     shield: { icon: '🛡️', label: 'Mur bouclier', color: '#22c55e', short: '🛡' },
     multi_puck: { icon: '⚡', label: 'Multi-rondelle', color: '#f59e0b', short: '2×' },
+    laser: { icon: '🔴', label: 'Rayon Laser', color: '#ef4444', short: 'LZR' },
   };
 
   // ==========================================================================
@@ -172,10 +173,28 @@
           ? [330, 440, 554, 659]
           : type === 'shield'
           ? [392, 494, 587, 784]
+          : type === 'laser'
+          ? [520, 390, 680, 960]
           : [440, 554, 659, 880];
       notes.forEach((n, idx) => {
         this._tone(n, n * 1.03, 0.13, 'triangle', 0.14, idx * 0.055);
       });
+    }
+
+    playLaserFire() {
+      this._tone(1320, 260, 0.22, 'sawtooth', 0.14);
+      this._tone(880, 180, 0.18, 'square', 0.07, 0.01);
+    }
+
+    playMalletDestroyed() {
+      this._tone(190, 48, 0.45, 'sawtooth', 0.24);
+      this._tone(420, 75, 0.35, 'square', 0.14, 0.03);
+      this._tone(120, 38, 0.5, 'triangle', 0.2, 0.08);
+    }
+
+    playMalletRespawn() {
+      this._tone(360, 720, 0.18, 'sine', 0.12);
+      this._tone(540, 1080, 0.2, 'triangle', 0.1, 0.08);
     }
 
     playPowerEnd() {
@@ -615,6 +634,26 @@
           sfx.playPowerEnd();
           break;
         }
+        case 'laser_fire': {
+          sfx.playLaserFire();
+          break;
+        }
+        case 'mallet_paralyzed': {
+          spawnParticles(ev.x, ev.y, '#facc15', 30, 380);
+          spawnParticles(ev.x, ev.y, '#ef4444', 20, 320);
+          spawnParticles(ev.x, ev.y, '#ffffff', 12, 260);
+          spawnShockwave(ev.x, ev.y, '#facc15', 130);
+          screenShake = 11;
+          sfx.playMalletDestroyed();
+          break;
+        }
+        case 'mallet_recovered': {
+          const col = ev.player === 1 ? theme.p1 : theme.p2;
+          spawnParticles(ev.x, ev.y, col, 16, 200);
+          spawnShockwave(ev.x, ev.y, col, 70);
+          sfx.playMalletRespawn();
+          break;
+        }
         case 'countdown': {
           sfx.playCountdown(ev.value);
           break;
@@ -740,7 +779,7 @@
       const rm = renderMallets[p];
       rm.r += (srv.r - rm.r) * Math.min(1, dt * 16);
 
-      if (p === myNum && localTarget) {
+      if (p === myNum && localTarget && !(srv.paralyzed > 0)) {
         // Blend 70% local finger + 30% authoritative server to feel instant & stay synced
         const blendX = localTarget.x * 0.7 + srv.x * 0.3;
         const blendY = localTarget.y * 0.7 + srv.y * 0.3;
@@ -980,29 +1019,94 @@
     ctx.restore();
   }
 
-  function drawMallet(player, theme) {
+  function drawLasers(now) {
+    if (!latestState) return;
+    for (const p of [1, 2]) {
+      const pwr = latestState.powers[p];
+      if (!pwr || pwr.type !== 'laser') continue;
+      if (pwr.laserPhase === 'off' || !pwr.laserPhase) continue;
+
+      const rm = renderMallets[p];
+      const start = toViewCoords(rm.x, rm.y);
+      const end = toViewCoords(rm.x, p === 1 ? 0 : tableH);
+
+      ctx.save();
+      if (pwr.laserPhase === 'charging') {
+        // Pulsing red aiming sight before beam fires
+        const alpha = 0.35 + 0.35 * Math.sin(now * 0.03);
+        ctx.strokeStyle = `rgba(239, 68, 68, ${alpha})`;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([12, 10]);
+        ctx.beginPath();
+        ctx.moveTo(start.x, start.y);
+        ctx.lineTo(end.x, end.y);
+        ctx.stroke();
+
+        // Charging glow on emitter
+        ctx.setLineDash([]);
+        ctx.fillStyle = `rgba(239, 68, 68, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(start.x, start.y, 12 + Math.sin(now * 0.04) * 3, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pwr.laserPhase === 'firing') {
+        // Active scorching laser beam!
+        const flicker = 0.85 + 0.15 * Math.sin(now * 0.09);
+        ctx.shadowColor = '#ef4444';
+        ctx.shadowBlur = 28;
+        ctx.strokeStyle = `rgba(239, 68, 68, ${0.85 * flicker})`;
+        ctx.lineWidth = 20;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(start.x, start.y);
+        ctx.lineTo(end.x, end.y);
+        ctx.stroke();
+
+        // Incandescent white-hot inner core
+        ctx.shadowBlur = 10;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(start.x, start.y);
+        ctx.lineTo(end.x, end.y);
+        ctx.stroke();
+
+        // Emitter muzzle flare
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(start.x, start.y, 14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawMallet(player, theme, now) {
     const rm = renderMallets[player];
     const pos = toViewCoords(rm.x, rm.y);
     const color = player === 1 ? theme.p1 : theme.p2;
     const dark = player === 1 ? theme.p1Dark : theme.p2Dark;
+    const paralyzed = latestState?.mallets[player]?.paralyzed || 0;
     const isXL = latestState?.powers[player]?.type === 'xl_mallet';
 
     ctx.save();
-    ctx.translate(pos.x, pos.y);
+    // Subtle electric shiver when paralyzed
+    const jitterX = paralyzed > 0 ? (Math.random() - 0.5) * 4 : 0;
+    const jitterY = paralyzed > 0 ? (Math.random() - 0.5) * 4 : 0;
+    ctx.translate(pos.x + jitterX, pos.y + jitterY);
 
-    if (theme.glow || isXL) {
-      ctx.shadowColor = color;
-      ctx.shadowBlur = isXL ? 28 : 18;
+    if (theme.glow || isXL || paralyzed > 0) {
+      ctx.shadowColor = paralyzed > 0 ? '#facc15' : color;
+      ctx.shadowBlur = paralyzed > 0 ? 24 : isXL ? 28 : 18;
     }
 
-    // Outer body
-    ctx.fillStyle = dark;
+    // Outer body (stays solid on the table!)
+    ctx.fillStyle = paralyzed > 0 ? '#334155' : dark;
     ctx.beginPath();
     ctx.arc(0, 0, rm.r, 0, Math.PI * 2);
     ctx.fill();
 
     // Bright rim
-    ctx.strokeStyle = color;
+    ctx.strokeStyle = paralyzed > 0 ? '#facc15' : color;
     ctx.lineWidth = isXL ? 7 : 5.5;
     ctx.beginPath();
     ctx.arc(0, 0, rm.r - 3, 0, Math.PI * 2);
@@ -1010,15 +1114,45 @@
 
     // Inner handle knob
     ctx.shadowBlur = 0;
-    ctx.fillStyle = color;
+    ctx.fillStyle = paralyzed > 0 ? 'rgba(250, 204, 21, 0.35)' : color;
     ctx.beginPath();
     ctx.arc(0, 0, rm.r * 0.42, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.beginPath();
-    ctx.arc(-rm.r * 0.12, -rm.r * 0.12, rm.r * 0.14, 0, Math.PI * 2);
-    ctx.fill();
+    if (paralyzed > 0) {
+      // Crackling electric ring & countdown
+      const pct = Math.max(0, Math.min(1, paralyzed / 3.0));
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, rm.r + 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+      ctx.stroke();
+
+      // Small jagged lightning arcs around the frozen mallet
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 2;
+      for (let k = 0; k < 3; k++) {
+        const a = (now * 0.008 + k * 2.1) % (Math.PI * 2);
+        const r1 = rm.r * 0.7;
+        const r2 = rm.r * 1.15;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * r1, Math.sin(a) * r1);
+        ctx.lineTo(Math.cos(a + 0.18) * ((r1 + r2) * 0.5), Math.sin(a + 0.18) * ((r1 + r2) * 0.5));
+        ctx.lineTo(Math.cos(a + 0.05) * r2, Math.sin(a + 0.05) * r2);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 15px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`⚡${paralyzed.toFixed(1)}s`, 0, 1);
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.beginPath();
+      ctx.arc(-rm.r * 0.12, -rm.r * 0.12, rm.r * 0.14, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     ctx.restore();
   }
@@ -1124,9 +1258,10 @@
 
       drawTable(theme, now);
       drawOrb(now);
+      drawLasers(now);
       drawPucks(theme);
-      drawMallet(1, theme);
-      drawMallet(2, theme);
+      drawMallet(1, theme, now);
+      drawMallet(2, theme, now);
       drawEffects();
 
       ctx.restore();
