@@ -304,7 +304,11 @@
 
   const stage = document.getElementById('stage');
   const canvas = document.getElementById('table-canvas');
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }) || canvas.getContext('2d');
+  const tableCache = document.createElement('canvas');
+  const tableCacheCtx = tableCache.getContext('2d');
+  let tableCacheKey = '';
+  let cachedCanvasRect = null;
 
   // ==========================================================================
   // Client State
@@ -871,7 +875,7 @@
   }
 
   function clientToLogical(clientX, clientY) {
-    const rect = canvas.getBoundingClientRect();
+    const rect = cachedCanvasRect || canvas.getBoundingClientRect();
     const vx = ((clientX - rect.left) / rect.width) * tableW;
     const vy = ((clientY - rect.top) / rect.height) * tableH;
     if (isFlipped()) {
@@ -1118,15 +1122,22 @@
     sfx.unlock();
     if (myRole !== 'p1' && myRole !== 'p2') return;
     if (activePointerId !== null) return;
+    cachedCanvasRect = canvas.getBoundingClientRect();
     activePointerId = e.pointerId;
     canvas.setPointerCapture?.(e.pointerId);
     sendPointerInput(e.clientX, e.clientY, true);
   });
 
-  canvas.addEventListener('pointermove', (e) => {
+  const handlePointerMove = (e) => {
     if (e.pointerId !== activePointerId) return;
-    sendPointerInput(e.clientX, e.clientY, false);
-  });
+    const list = e.getCoalescedEvents ? e.getCoalescedEvents() : null;
+    const latest = list && list.length > 0 ? list[list.length - 1] : e;
+    sendPointerInput(latest.clientX, latest.clientY, false);
+  };
+  canvas.addEventListener('pointermove', handlePointerMove);
+  if ('onpointerrawupdate' in window) {
+    canvas.addEventListener('pointerrawupdate', handlePointerMove);
+  }
 
   const endPointer = (e) => {
     if (e.pointerId === activePointerId) {
@@ -1166,12 +1177,17 @@
       cssW = cssH * aspect;
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Cap internal buffer width on large high-DPI tablets so GPU fill-rate stays ultra-fast
+    const maxInternalW = 760;
+    const effDpr = Math.min(rawDpr, maxInternalW / Math.max(1, cssW));
     canvas.style.width = `${Math.floor(cssW)}px`;
     canvas.style.height = `${Math.floor(cssH)}px`;
-    canvas.width = Math.floor(cssW * dpr);
-    canvas.height = Math.floor(cssH * dpr);
+    canvas.width = Math.max(300, Math.floor(cssW * effDpr));
+    canvas.height = Math.max(500, Math.floor(cssH * effDpr));
     scale = canvas.width / tableW;
+    tableCacheKey = '';
+    cachedCanvasRect = canvas.getBoundingClientRect();
   }
 
   window.addEventListener('resize', resizeCanvas);
@@ -1253,88 +1269,95 @@
     goalFlash = Math.max(0, goalFlash - dt * 1.6);
   }
 
-  function drawTable(theme, now) {
+  function rebuildTableCache(theme) {
+    const key = `${theme.id}_${canvas.width}x${canvas.height}_${tableW}x${tableH}`;
+    if (key === tableCacheKey) return;
+    tableCacheKey = key;
+
+    tableCache.width = canvas.width;
+    tableCache.height = canvas.height;
+    const tc = tableCacheCtx;
+    tc.save();
+    tc.scale(scale, scale);
+
     // Background gradient
-    const grad = ctx.createLinearGradient(0, 0, 0, tableH);
+    const grad = tc.createLinearGradient(0, 0, 0, tableH);
     grad.addColorStop(0, theme.tableBg);
     grad.addColorStop(0.5, theme.tableBg2);
     grad.addColorStop(1, theme.tableBg);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, tableW, tableH);
+    tc.fillStyle = grad;
+    tc.fillRect(0, 0, tableW, tableH);
 
     // Subtle grid
-    ctx.strokeStyle = theme.gridColor;
-    ctx.lineWidth = 1;
+    tc.strokeStyle = theme.gridColor;
+    tc.lineWidth = 1;
     const step = 40;
-    ctx.beginPath();
+    tc.beginPath();
     for (let x = step; x < tableW; x += step) {
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, tableH);
+      tc.moveTo(x, 0);
+      tc.lineTo(x, tableH);
     }
     for (let y = step; y < tableH; y += step) {
-      ctx.moveTo(0, y);
-      ctx.lineTo(tableW, y);
+      tc.moveTo(0, y);
+      tc.lineTo(tableW, y);
     }
-    ctx.stroke();
+    tc.stroke();
 
     // Center line & center circle
-    ctx.strokeStyle = theme.centerLine;
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(0, tableH / 2);
-    ctx.lineTo(tableW, tableH / 2);
-    ctx.stroke();
+    tc.strokeStyle = theme.centerLine;
+    tc.lineWidth = 4;
+    tc.beginPath();
+    tc.moveTo(0, tableH / 2);
+    tc.lineTo(tableW, tableH / 2);
+    tc.stroke();
 
-    ctx.beginPath();
-    ctx.arc(tableW / 2, tableH / 2, 82, 0, Math.PI * 2);
-    ctx.stroke();
+    tc.beginPath();
+    tc.arc(tableW / 2, tableH / 2, 82, 0, Math.PI * 2);
+    tc.stroke();
 
-    ctx.beginPath();
-    ctx.arc(tableW / 2, tableH / 2, 10, 0, Math.PI * 2);
-    ctx.fillStyle = theme.centerLine;
-    ctx.fill();
+    tc.beginPath();
+    tc.arc(tableW / 2, tableH / 2, 10, 0, Math.PI * 2);
+    tc.fillStyle = theme.centerLine;
+    tc.fill();
 
     // Goal creases
-    ctx.strokeStyle = theme.creaseColor;
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.arc(tableW / 2, 0, goalW * 0.56, 0, Math.PI);
-    ctx.stroke();
+    tc.strokeStyle = theme.creaseColor;
+    tc.lineWidth = 3.5;
+    tc.beginPath();
+    tc.arc(tableW / 2, 0, goalW * 0.56, 0, Math.PI);
+    tc.stroke();
 
-    ctx.beginPath();
-    ctx.arc(tableW / 2, tableH, goalW * 0.56, Math.PI, Math.PI * 2);
-    ctx.stroke();
+    tc.beginPath();
+    tc.arc(tableW / 2, tableH, goalW * 0.56, Math.PI, Math.PI * 2);
+    tc.stroke();
 
     // Outer rails & goal cutouts
     const goalLeft = (tableW - goalW) / 2;
     const goalRight = (tableW + goalW) / 2;
 
-    // Goal recessed pockets
-    ctx.fillStyle = theme.goalBg;
-    ctx.fillRect(goalLeft, 0, goalW, 12);
-    ctx.fillRect(goalLeft, tableH - 12, goalW, 12);
+    tc.fillStyle = theme.goalBg;
+    tc.fillRect(goalLeft, 0, goalW, 12);
+    tc.fillRect(goalLeft, tableH - 12, goalW, 12);
 
-    ctx.strokeStyle = theme.borderColor;
-    ctx.lineWidth = 10;
-    ctx.lineCap = 'round';
+    tc.strokeStyle = theme.borderColor;
+    tc.lineWidth = 10;
+    tc.lineCap = 'round';
     if (theme.glow) {
-      ctx.shadowColor = theme.borderColor;
-      ctx.shadowBlur = 14;
+      tc.shadowColor = theme.borderColor;
+      tc.shadowBlur = 14;
     }
 
-    ctx.beginPath();
-    // Top-left to bottom-left
-    ctx.moveTo(goalLeft, 4);
-    ctx.lineTo(4, 4);
-    ctx.lineTo(4, tableH - 4);
-    ctx.lineTo(goalLeft, tableH - 4);
-    // Top-right to bottom-right
-    ctx.moveTo(goalRight, 4);
-    ctx.lineTo(tableW - 4, 4);
-    ctx.lineTo(tableW - 4, tableH - 4);
-    ctx.lineTo(goalRight, tableH - 4);
-    ctx.stroke();
-    ctx.shadowBlur = 0;
+    tc.beginPath();
+    tc.moveTo(goalLeft, 4);
+    tc.lineTo(4, 4);
+    tc.lineTo(4, tableH - 4);
+    tc.lineTo(goalLeft, tableH - 4);
+    tc.moveTo(goalRight, 4);
+    tc.lineTo(tableW - 4, 4);
+    tc.lineTo(tableW - 4, tableH - 4);
+    tc.lineTo(goalRight, tableH - 4);
+    tc.stroke();
+    tc.shadowBlur = 0;
 
     // Goal post caps
     const posts = [
@@ -1343,14 +1366,24 @@
       [goalLeft, tableH - 4],
       [goalRight, tableH - 4],
     ];
-    ctx.fillStyle = '#ffffff';
+    tc.fillStyle = '#ffffff';
     for (const [px, py] of posts) {
-      ctx.beginPath();
-      ctx.arc(px, py, 6, 0, Math.PI * 2);
-      ctx.fill();
+      tc.beginPath();
+      tc.arc(px, py, 6, 0, Math.PI * 2);
+      tc.fill();
     }
 
-    // Active Shield Barriers
+    tc.restore();
+  }
+
+  function drawTable(theme, now) {
+    rebuildTableCache(theme);
+    ctx.drawImage(tableCache, 0, 0, tableW, tableH);
+
+    const goalLeft = (tableW - goalW) / 2;
+    const goalRight = (tableW + goalW) / 2;
+
+    // Active Shield Barriers (fast layered glow without shadowBlur)
     if (latestState) {
       for (const p of [1, 2]) {
         if (latestState.powers[p]?.type === 'shield') {
@@ -1359,11 +1392,16 @@
           const pulse = 0.75 + 0.25 * Math.sin(now * 0.012);
 
           ctx.save();
+          ctx.lineCap = 'round';
+          ctx.strokeStyle = `rgba(34, 197, 94, ${0.28 * pulse})`;
+          ctx.lineWidth = 22;
+          ctx.beginPath();
+          ctx.moveTo(goalLeft - 10, vPos.y);
+          ctx.lineTo(goalRight + 10, vPos.y);
+          ctx.stroke();
+
           ctx.strokeStyle = `rgba(34, 197, 94, ${pulse})`;
           ctx.lineWidth = 10;
-          ctx.lineCap = 'round';
-          ctx.shadowColor = '#22c55e';
-          ctx.shadowBlur = 20;
           ctx.beginPath();
           ctx.moveTo(goalLeft - 10, vPos.y);
           ctx.lineTo(goalRight + 10, vPos.y);
@@ -1402,9 +1440,7 @@
     ctx.stroke();
     ctx.restore();
 
-    // Glowing orb body
-    ctx.shadowColor = meta.color;
-    ctx.shadowBlur = 22;
+    // Glowing orb body (fast layered halo, zero shadowBlur)
     ctx.fillStyle = meta.color;
     ctx.globalAlpha = 0.25;
     ctx.beginPath();
@@ -1459,20 +1495,24 @@
         ctx.arc(start.x, start.y, 12 + Math.sin(now * 0.04) * 3, 0, Math.PI * 2);
         ctx.fill();
       } else if (pwr.laserPhase === 'firing') {
-        // Active scorching laser beam!
+        // Active scorching laser beam (fast layered glow, zero shadowBlur)!
         const flicker = 0.85 + 0.15 * Math.sin(now * 0.09);
-        ctx.shadowColor = '#ef4444';
-        ctx.shadowBlur = 28;
-        ctx.strokeStyle = `rgba(239, 68, 68, ${0.85 * flicker})`;
-        ctx.lineWidth = 20;
         ctx.lineCap = 'round';
+        ctx.strokeStyle = `rgba(239, 68, 68, ${0.28 * flicker})`;
+        ctx.lineWidth = 36;
+        ctx.beginPath();
+        ctx.moveTo(start.x, start.y);
+        ctx.lineTo(end.x, end.y);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(239, 68, 68, ${0.85 * flicker})`;
+        ctx.lineWidth = 18;
         ctx.beginPath();
         ctx.moveTo(start.x, start.y);
         ctx.lineTo(end.x, end.y);
         ctx.stroke();
 
         // Incandescent white-hot inner core
-        ctx.shadowBlur = 10;
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 6;
         ctx.beginPath();
@@ -1505,8 +1545,13 @@
     ctx.translate(pos.x + jitterX, pos.y + jitterY);
 
     if (theme.glow || isXL || paralyzed > 0) {
-      ctx.shadowColor = paralyzed > 0 ? '#facc15' : color;
-      ctx.shadowBlur = paralyzed > 0 ? 24 : isXL ? 28 : 18;
+      // Fast translucent halo (avoids expensive per-frame shadowBlur on Android tablets)
+      ctx.fillStyle = paralyzed > 0 ? '#facc15' : color;
+      ctx.globalAlpha = 0.22;
+      ctx.beginPath();
+      ctx.arc(0, 0, rm.r + (isXL ? 10 : 7), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
     }
 
     // Outer body (stays solid on the table!)
@@ -1589,8 +1634,12 @@
       const pos = toViewCoords(pk.x, pk.y);
       ctx.save();
       if (theme.glow) {
-        ctx.shadowColor = stroke;
-        ctx.shadowBlur = 18;
+        ctx.fillStyle = stroke;
+        ctx.globalAlpha = 0.25;
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, pk.r + 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
       }
       ctx.fillStyle = fill;
       ctx.beginPath();
