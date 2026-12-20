@@ -237,35 +237,28 @@
   const lobbyScreen = document.getElementById('lobby-screen');
   const tournamentScreen = document.getElementById('tournament-screen');
   const gameScreen = document.getElementById('game-screen');
-  const slotP1El = document.getElementById('slot-p1');
-  const slotP2El = document.getElementById('slot-p2');
-  const qrImg = document.getElementById('qr-img');
-  const lanUrlEl = document.getElementById('lan-url');
 
-  const btnOpenTournament = document.getElementById('btn-open-tournament');
-  const btnTBack = document.getElementById('btn-t-back');
-  const tHostBadge = document.getElementById('t-host-badge');
-  const btnClaimHost = document.getElementById('btn-claim-host');
+  const serverModePill = document.getElementById('server-mode-pill');
+  const serverModeSub = document.getElementById('server-mode-sub');
+  const playerAliasInput = document.getElementById('player-alias-input');
+  const playerPreview = document.getElementById('player-preview');
+  const tRegError = document.getElementById('t-reg-error');
+  const btnPlayerJoin = document.getElementById('btn-player-join');
+  const btnTvMode = document.getElementById('btn-tv-mode');
+
   const btnTWatch = document.getElementById('btn-t-watch');
-  const btnTReset = document.getElementById('btn-t-reset');
-  const tWaitHostNote = document.getElementById('t-wait-host-note');
+  const btnTLeave = document.getElementById('btn-t-leave');
   const tStatusText = document.getElementById('t-status-text');
   const tRegPanel = document.getElementById('t-reg-panel');
-  const tAvatarInput = document.getElementById('t-avatar-input');
-  const tRegError = document.getElementById('t-reg-error');
-  const btnTRegister = document.getElementById('btn-t-register');
-  const btnTLeave = document.getElementById('btn-t-leave');
+  const tRulesSummary = document.getElementById('t-rules-summary');
   const tRosterCount = document.getElementById('t-roster-count');
   const tRosterList = document.getElementById('t-roster-list');
-  const btnTStart = document.getElementById('btn-t-start');
   const tChampionBanner = document.getElementById('t-champion-banner');
   const tChampionName = document.getElementById('t-champion-name');
-  const btnTAgain = document.getElementById('btn-t-again');
   const tMatchBanner = document.getElementById('t-match-banner');
   const tMatchRound = document.getElementById('t-match-round');
   const tMatchVs = document.getElementById('t-match-vs');
   const tMatchTimer = document.getElementById('t-match-timer');
-  const btnTLaunchNow = document.getElementById('btn-t-launch-now');
   const tBracketWrap = document.getElementById('t-bracket-wrap');
   const tBracketEl = document.getElementById('t-bracket');
   const tLeaderboardPanel = document.getElementById('t-leaderboard-panel');
@@ -273,8 +266,6 @@
   const tHistoryPanel = document.getElementById('t-history-panel');
   const tHistoryList = document.getElementById('t-history-list');
 
-  const lobbySoundBtn = document.getElementById('lobby-sound-btn');
-  const lobbyFsBtn = document.getElementById('lobby-fs-btn');
   const btnHudBracket = document.getElementById('btn-hud-bracket');
   const hudRoleTag = document.getElementById('hud-role-tag');
   const topLabelEl = document.getElementById('top-label');
@@ -288,8 +279,6 @@
   const btnThemeCycle = document.getElementById('btn-theme-cycle');
   const btnSoundToggle = document.getElementById('btn-sound-toggle');
   const btnFullscreen = document.getElementById('btn-fullscreen');
-  const btnRestart = document.getElementById('btn-restart');
-  const btnRematch = document.getElementById('btn-rematch');
 
   const powerTopEl = document.getElementById('power-top');
   const powerBottomEl = document.getElementById('power-bottom');
@@ -297,10 +286,6 @@
   const centerOverlay = document.getElementById('center-overlay');
   const overlayTitle = document.getElementById('overlay-title');
   const overlaySub = document.getElementById('overlay-sub');
-  const overlayActions = document.getElementById('overlay-actions');
-  const overlayForfeit = document.getElementById('overlay-forfeit');
-  const btnForfeitP1 = document.getElementById('btn-forfeit-p1');
-  const btnForfeitP2 = document.getElementById('btn-forfeit-p2');
 
   const stage = document.getElementById('stage');
   const canvas = document.getElementById('table-canvas');
@@ -328,10 +313,11 @@
   let currentScreen = 'lobby'; // 'lobby' | 'tournament' | 'game'
   let myPlayerId = sessionStorage.getItem('airhockey_pid') || null;
   let myProfile = localStorage.getItem('airhockey_profile') || '';
-  let myAvatar = localStorage.getItem('airhockey_avatar') || '';
-  if (myAvatar && tAvatarInput) tAvatarInput.value = myAvatar;
-  let amHost = false;
-  let hasPcHost = false;
+  let myAvatar = localStorage.getItem('airhockey_avatar_emoji') || '🦊';
+  let myAlias = localStorage.getItem('airhockey_alias') || '';
+  if (myAlias && playerAliasInput) playerAliasInput.value = myAlias;
+  let isTvSpectator = window.location.pathname === '/tv';
+  let lastSessionMode = 'quick';
   let lastTournamentState = null;
   let lastRenderedBracketHash = '';
   let lastRenderedLbHash = '';
@@ -375,7 +361,6 @@
   }
 
   function updateSoundUI() {
-    lobbySoundBtn.textContent = sfx.enabled ? '🔊 Sons : Activés' : '🔇 Sons : Coupés';
     btnSoundToggle.textContent = sfx.enabled ? '🔊' : '🔇';
   }
 
@@ -390,29 +375,25 @@
   applyTheme(currentThemeId);
   updateSoundUI();
 
-  // ==========================================================================
-  // Fetch LAN Info (QR code & IP)
-  // ==========================================================================
-  async function loadLanInfo() {
-    try {
-      const res = await fetch('/api/info');
-      const info = await res.json();
-      lanUrlEl.textContent = info.url;
-      if (info.qrDataUrl) {
-        qrImg.src = info.qrDataUrl;
-      }
-      updateLobbySlots(info.players);
-    } catch {
-      lanUrlEl.textContent = window.location.origin;
+  function updatePlayerPreview() {
+    const alias = (playerAliasInput.value || '').trim();
+    myAlias = alias;
+    if (!myProfile) {
+      playerPreview.textContent = 'Sélectionne ton profil ci-dessus';
+      btnPlayerJoin.disabled = true;
+      return;
     }
+    const shown = [myAvatar, alias || myProfile].filter(Boolean).join(' ');
+    playerPreview.textContent = alias
+      ? `${shown}  (stats : ${myProfile})`
+      : `${shown}`;
+    btnPlayerJoin.disabled = false;
   }
 
-  function updateLobbySlots(players) {
-    if (!players) return;
-    slotP1El.classList.toggle('connected', Boolean(players.p1));
-    slotP1El.querySelector('.slot-state').textContent = players.p1 ? 'Connecté' : 'Libre';
-    slotP2El.classList.toggle('connected', Boolean(players.p2));
-    slotP2El.querySelector('.slot-state').textContent = players.p2 ? 'Connecté' : 'Libre';
+  function syncAvatarButtons() {
+    document.querySelectorAll('[data-avatar]').forEach((btn) => {
+      btn.classList.toggle('selected', btn.dataset.avatar === myAvatar);
+    });
   }
 
   // ==========================================================================
@@ -427,10 +408,12 @@
     ws = new WebSocket(`${proto}//${window.location.host}`);
 
     ws.addEventListener('open', () => {
-      if (myPlayerId && myProfile) {
-        ws.send(JSON.stringify({ type: 'tournament_register', playerId: myPlayerId, profile: myProfile, avatar: myAvatar }));
+      if (isTvSpectator) {
+        ws.send(JSON.stringify({ type: 'join', role: 'spectator' }));
+      } else if (myPlayerId && myProfile && lastSessionMode === 'tournament') {
+        ws.send(JSON.stringify({ type: 'tournament_register', playerId: myPlayerId, profile: myProfile, avatar: myAvatar, alias: myAlias }));
       } else if (requestedRole) {
-        ws.send(JSON.stringify({ type: 'join', role: requestedRole }));
+        ws.send(JSON.stringify({ type: 'join', role: requestedRole, profile: myProfile, avatar: myAvatar, alias: myAlias }));
       }
       clearInterval(pingInterval);
       pingInterval = setInterval(() => {
@@ -457,23 +440,15 @@
         return;
       }
 
-      if (msg.type === 'host_status') {
-        amHost = Boolean(msg.isHost);
-        hasPcHost = Boolean(msg.hasPcHost);
-        updateHostControlsUI();
-        return;
-      }
-
       if (msg.type === 'registered') {
         myPlayerId = msg.playerId;
         myProfile = msg.profile || myProfile;
-        myAvatar = msg.avatar || '';
         sessionStorage.setItem('airhockey_pid', myPlayerId);
         localStorage.setItem('airhockey_profile', myProfile);
-        localStorage.setItem('airhockey_avatar', myAvatar);
-        if (tAvatarInput) tAvatarInput.value = myAvatar;
+        localStorage.setItem('airhockey_avatar_emoji', myAvatar);
+        localStorage.setItem('airhockey_alias', myAlias);
         tRegError.classList.add('hidden');
-        syncProfileButtons();
+        showScreen('tournament');
         return;
       }
 
@@ -486,6 +461,7 @@
       if (msg.type === 'unregistered') {
         myPlayerId = null;
         sessionStorage.removeItem('airhockey_pid');
+        showScreen('lobby');
         return;
       }
 
@@ -503,16 +479,46 @@
 
       if (msg.type === 'state') {
         latestState = msg;
-        updateLobbySlots(msg.players);
-        // Sync screen automatically with the global mode chosen on the PC Server (/admin)
         const mode = msg.sessionMode || 'quick';
-        btnOpenTournament.classList.toggle('hidden', mode !== 'tournament');
-        btnTBack.classList.toggle('hidden', mode === 'tournament');
-        if (mode === 'tournament' && currentScreen === 'lobby') {
-          showScreen('tournament');
-        } else if (mode === 'quick' && currentScreen === 'tournament') {
-          showScreen('lobby');
+        const modeChanged = mode !== lastSessionMode;
+        lastSessionMode = mode;
+
+        // Update lobby header badge with the active mode chosen on /admin
+        if (mode === 'tournament') {
+          const t = msg.tournament;
+          const fmt = t?.bestOf === 1 ? '1 manche' : t?.bestOf === 3 ? '2 de 3' : '3 de 5';
+          serverModePill.textContent = `🏆 MODE TOURNOI • ${fmt} • ${t?.winScore || 5} pts`;
+          serverModeSub.textContent = 'Choisis ton profil, ton avatar et ton alias pour le tournoi';
+          btnPlayerJoin.textContent = '🏆 S’inscrire au tournoi';
+        } else {
+          serverModePill.textContent = '⚡ MATCH RAPIDE (1 vs 1)';
+          serverModeSub.textContent = 'Choisis ton profil, ton avatar et ton alias pour jouer';
+          btnPlayerJoin.textContent = '⚡ Rejoindre la partie';
         }
+
+        // Keep profile availability synced on the player card
+        if (currentScreen === 'lobby') {
+          syncProfileButtons(msg.tournament?.roster || [], false);
+        }
+
+        // If PC switches back to quick mode while players were on tournament screen
+        if (modeChanged && mode === 'quick' && currentScreen === 'tournament') {
+          showScreen(isTvSpectator ? 'game' : 'lobby');
+        }
+
+        // TV Spectator auto-follows the action!
+        if (isTvSpectator) {
+          if (mode === 'tournament' && msg.tournament) {
+            if (msg.tournament.state === 'match_live' && currentScreen !== 'game') {
+              showScreen('game');
+            } else if (msg.tournament.state !== 'match_live' && currentScreen !== 'tournament') {
+              showScreen('tournament');
+            }
+          } else if (mode === 'quick' && currentScreen !== 'game') {
+            showScreen('game');
+          }
+        }
+
         if (msg.tournament) {
           updateTournamentUI(msg.tournament);
         }
@@ -522,7 +528,6 @@
             handleServerEvents(msg.events);
           }
         } else if (msg.events && msg.events.length > 0) {
-          // Play tournament chimes even while viewing bracket
           for (const ev of msg.events) {
             if (ev.type === 'tournament_match_start') sfx.playPowerSpawn();
             if (ev.type === 'tournament_champion') sfx.playWin(true);
@@ -582,27 +587,18 @@
     }
   }
 
-  function openTournamentScreen() {
-    sfx.unlock();
-    sfx.playClick();
-    showScreen('tournament');
-    if (latestState?.tournament) {
-      updateTournamentUI(latestState.tournament);
-    }
-  }
-
   function returnToLobby() {
     sfx.playClick();
     if (latestState?.tournament?.active) {
       showScreen('tournament');
       return;
     }
+    isTvSpectator = false;
     requestedRole = 'spectator';
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'join', role: 'spectator' }));
     }
     showScreen('lobby');
-    loadLanInfo();
   }
 
   // ==========================================================================
@@ -673,9 +669,7 @@
       btn.classList.toggle('taken', takenByOther);
       btn.disabled = amRegistered || takenByOther;
     });
-    if (!amRegistered) {
-      btnTRegister.disabled = !myProfile;
-    }
+    updatePlayerPreview();
   }
 
   function renderHistory(history) {
@@ -732,57 +726,12 @@
       .join('');
   }
 
-  function updateHostControlsUI() {
-    tHostBadge.textContent = amHost ? '👑 Arbitre' : '🎮 Joueur';
-    tHostBadge.classList.toggle('is-host', amHost);
-
-    // Show fallback "Devenir arbitre" on phones ONLY when no PC browser is connected
-    btnClaimHost.classList.toggle('hidden', amHost || hasPcHost);
-
-    // Lock config pills to read-only for non-hosts
-    document.querySelectorAll('[data-t-score], [data-t-bestof], [data-t-powers]').forEach((b) => {
-      b.disabled = !amHost;
-    });
-
-    // Show/hide host-only action buttons
-    btnTStart.classList.toggle('hidden', !amHost);
-    tWaitHostNote.classList.toggle('hidden', amHost);
-    btnTLaunchNow.classList.toggle('hidden', !amHost);
-    btnTAgain.classList.toggle('hidden', !amHost);
-
-    const t = latestState?.tournament;
-    if (t) {
-      btnTReset.classList.toggle('hidden', !t.active || !amHost);
-      btnRestart.classList.toggle('hidden', Boolean(t.active && !amHost));
-    }
-  }
-
   function updateTournamentUI(t) {
     const prevState = lastTournamentState;
     lastTournamentState = t.state;
 
     // Show bracket icon in top HUD whenever a tournament is active
     btnHudBracket.classList.toggle('hidden', !t.active);
-
-    // Sync config pills
-    document.querySelectorAll('[data-t-score]').forEach((b) => {
-      b.classList.toggle('active', parseInt(b.dataset.tScore, 10) === t.winScore);
-    });
-    document.querySelectorAll('[data-t-bestof]').forEach((b) => {
-      b.classList.toggle('active', parseInt(b.dataset.tBestof, 10) === t.bestOf);
-    });
-    document.querySelectorAll('[data-t-powers]').forEach((b) => {
-      b.classList.toggle('active', (b.dataset.tPowers === 'on') === Boolean(t.powersEnabled));
-    });
-
-    // Update lobby button badge if tournament is active or has players
-    if (t.active) {
-      btnOpenTournament.textContent = '🏆 Tournoi en cours (Voir l’arbre)';
-    } else if (t.roster.length > 0) {
-      btnOpenTournament.textContent = `🏆 Mode Tournoi (${t.roster.length} inscrit${t.roster.length > 1 ? 's' : ''})`;
-    } else {
-      btnOpenTournament.textContent = '🏆 Mode Tournoi (3+ téléphones)';
-    }
 
     // Auto-transition phones when their tournament match starts or finishes!
     const isMyMatch =
@@ -803,26 +752,25 @@
       showScreen('tournament');
     }
 
-    // Registration view vs Active Bracket view
+    // Registration waiting view vs Active Bracket view (strictly read-only on player page!)
     const inReg = !t.active;
     tRegPanel.classList.toggle('hidden', !inReg);
     tBracketWrap.classList.toggle('hidden', inReg || t.rounds.length === 0);
-    btnTReset.classList.toggle('hidden', inReg || !amHost);
     btnTWatch.classList.toggle('hidden', !(t.active && t.state === 'match_live'));
-    btnRestart.classList.toggle('hidden', Boolean(t.active && !amHost));
 
     const formatLabel = t.bestOf === 1 ? '1 manche' : t.bestOf === 3 ? '2 de 3' : '3 de 5';
+    const powerLabel = t.powersEnabled ? 'Pouvoirs ON' : 'Classique';
+    if (tRulesSummary) {
+      tRulesSummary.textContent = `${formatLabel} • ${t.winScore} pts • ${powerLabel}`;
+    }
+
     if (inReg) {
-      tStatusText.textContent = `Inscriptions • ${formatLabel} • ${t.winScore} pts`;
+      tStatusText.textContent = `En attente du PC • ${formatLabel} • ${t.winScore} pts`;
       const amRegistered = Boolean(myPlayerId && t.roster.some((p) => p.id === myPlayerId));
-      btnTRegister.classList.toggle('hidden', amRegistered);
-      btnTLeave.classList.toggle('hidden', !amRegistered);
-      tAvatarInput.disabled = amRegistered;
-      syncProfileButtons(t.roster, amRegistered);
+      btnTLeave.classList.toggle('hidden', !amRegistered || isTvSpectator);
 
       const onlineCount = t.roster.filter((p) => p.connected).length;
       tRosterCount.textContent = `${onlineCount}`;
-      btnTStart.disabled = onlineCount < 2;
 
       tRosterList.innerHTML =
         t.roster.length === 0
@@ -834,10 +782,13 @@
               })
               .join('');
     } else if (t.state === 'between_matches') {
+      btnTLeave.classList.add('hidden');
       tStatusText.textContent = `Tournoi • ${formatLabel} (${t.winScore} pts)`;
     } else if (t.state === 'match_live') {
+      btnTLeave.classList.add('hidden');
       tStatusText.textContent = `Match en cours : ${t.currentMatch?.p1?.name || ''} vs ${t.currentMatch?.p2?.name || ''}`;
     } else if (t.state === 'finished') {
+      btnTLeave.classList.add('hidden');
       tStatusText.textContent = 'Tournoi terminé !';
     }
 
@@ -938,10 +889,8 @@
     updatePowerPill(powerTopEl, state.powers[topPlayer]);
 
     // Center overlay
-    overlayForfeit.classList.add('hidden');
     if (state.phase === 'waiting') {
       centerOverlay.classList.remove('hidden');
-      overlayActions.classList.add('hidden');
       overlayTitle.textContent = 'En attente...';
       const p1Name = state.playerNames?.p1 || 'Joueur 1';
       const p2Name = state.playerNames?.p2 || 'Joueur 2';
@@ -951,22 +900,16 @@
         ? `En attente de ${p1Name}`
         : `En attente de ${p2Name}`;
       overlaySub.textContent = missing;
-      if (t && t.active && t.state === 'match_live' && amHost) {
-        overlayForfeit.classList.remove('hidden');
-        btnForfeitP1.textContent = `Forfait ${p1Name}`;
-        btnForfeitP2.textContent = `Forfait ${p2Name}`;
-      }
     } else if (state.phase === 'countdown') {
       centerOverlay.classList.remove('hidden');
-      overlayActions.classList.add('hidden');
       overlayTitle.textContent = state.countdown > 0 ? `${state.countdown}` : 'GO !';
       overlaySub.textContent = 'Préparez-vous !';
     } else if (state.phase === 'gameover') {
       centerOverlay.classList.remove('hidden');
-      overlayActions.classList.remove('hidden');
       const iWon = (myRole === 'p1' && state.winner === 1) || (myRole === 'p2' && state.winner === 2);
       if (myRole === 'spectator') {
-        overlayTitle.textContent = `🏆 Joueur ${state.winner} gagne !`;
+        const wName = state.winner === 1 ? state.playerNames?.p1 : state.playerNames?.p2;
+        overlayTitle.textContent = `🏆 ${wName || `Joueur ${state.winner}`} gagne !`;
       } else {
         overlayTitle.textContent = iWon ? '🏆 VICTOIRE !' : '💥 DÉFAITE';
       }
@@ -1739,24 +1682,86 @@
   }
 
   // ==========================================================================
-  // Event Listeners
+  // Event Listeners (Player & TV only — zero admin controls!)
   // ==========================================================================
-  document.querySelectorAll('[data-join]').forEach((btn) => {
-    btn.addEventListener('click', () => joinAs(btn.dataset.join));
-  });
-
-  document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+  document.querySelectorAll('[data-profile]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (btn.disabled) return;
       sfx.unlock();
       sfx.playClick();
-      applyTheme(btn.dataset.themeChoice);
+      myProfile = btn.dataset.profile;
+      tRegError.classList.add('hidden');
+      syncProfileButtons(latestState?.tournament?.roster || [], false);
     });
   });
 
-  lobbySoundBtn.addEventListener('click', () => {
-    sfx.setEnabled(!sfx.enabled);
-    updateSoundUI();
-    if (sfx.enabled) sfx.playClick();
+  document.querySelectorAll('[data-avatar]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sfx.unlock();
+      sfx.playClick();
+      myAvatar = btn.dataset.avatar;
+      syncAvatarButtons();
+      updatePlayerPreview();
+    });
+  });
+
+  playerAliasInput.addEventListener('input', updatePlayerPreview);
+
+  const submitPlayerJoin = () => {
+    if (!myProfile) return;
+    sfx.unlock();
+    sfx.playClick();
+    isTvSpectator = false;
+    myAlias = (playerAliasInput.value || '').trim();
+    localStorage.setItem('airhockey_profile', myProfile);
+    localStorage.setItem('airhockey_avatar_emoji', myAvatar);
+    localStorage.setItem('airhockey_alias', myAlias);
+
+    const mode = latestState?.sessionMode || 'quick';
+    if (mode === 'tournament') {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'tournament_register',
+            profile: myProfile,
+            avatar: myAvatar,
+            alias: myAlias,
+            playerId: myPlayerId,
+          })
+        );
+      }
+    } else {
+      requestedRole = 'auto';
+      showScreen('game');
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'join',
+            role: 'auto',
+            profile: myProfile,
+            avatar: myAvatar,
+            alias: myAlias,
+          })
+        );
+      }
+    }
+  };
+
+  btnPlayerJoin.addEventListener('click', submitPlayerJoin);
+  playerAliasInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitPlayerJoin();
+  });
+
+  btnTvMode.addEventListener('click', () => {
+    sfx.unlock();
+    sfx.playClick();
+    isTvSpectator = true;
+    requestedRole = 'spectator';
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'join', role: 'spectator' }));
+    }
+    const mode = latestState?.sessionMode || 'quick';
+    showScreen(mode === 'tournament' && latestState?.tournament?.state !== 'match_live' ? 'tournament' : 'game');
   });
 
   btnSoundToggle.addEventListener('click', () => {
@@ -1772,16 +1777,9 @@
     applyTheme(THEME_ORDER[(idx + 1) % THEME_ORDER.length]);
   });
 
-  lobbyFsBtn.addEventListener('click', toggleFullscreen);
   btnFullscreen.addEventListener('click', toggleFullscreen);
   btnBackLobby.addEventListener('click', returnToLobby);
 
-  // Tournament controls
-  btnOpenTournament.addEventListener('click', openTournamentScreen);
-  btnTBack.addEventListener('click', () => {
-    sfx.playClick();
-    showScreen('lobby');
-  });
   btnHudBracket.addEventListener('click', () => {
     sfx.playClick();
     showScreen('tournament');
@@ -1790,38 +1788,6 @@
     sfx.playClick();
     showScreen('game');
   });
-  btnClaimHost.addEventListener('click', () => {
-    sfx.playClick();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'claim_host' }));
-    }
-  });
-
-  document.querySelectorAll('[data-profile]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (btn.disabled) return;
-      sfx.unlock();
-      sfx.playClick();
-      myProfile = btn.dataset.profile;
-      tRegError.classList.add('hidden');
-      syncProfileButtons(latestState?.tournament?.roster || [], false);
-    });
-  });
-
-  const sendTournamentRegister = () => {
-    if (!myProfile) return;
-    sfx.unlock();
-    sfx.playClick();
-    const avatar = (tAvatarInput.value || '').trim();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'tournament_register', profile: myProfile, avatar, playerId: myPlayerId }));
-    }
-  };
-  btnTRegister.addEventListener('click', sendTournamentRegister);
-  tAvatarInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') sendTournamentRegister();
-  });
-
   btnTLeave.addEventListener('click', () => {
     sfx.playClick();
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1829,86 +1795,14 @@
     }
   });
 
-  document.querySelectorAll('[data-t-score]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      sfx.playClick();
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'tournament_set_config', winScore: parseInt(btn.dataset.tScore, 10) }));
-      }
-    });
-  });
-
-  document.querySelectorAll('[data-t-bestof]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      sfx.playClick();
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'tournament_set_config', bestOf: parseInt(btn.dataset.tBestof, 10) }));
-      }
-    });
-  });
-
-  document.querySelectorAll('[data-t-powers]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      sfx.playClick();
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'tournament_set_config', powersEnabled: btn.dataset.tPowers === 'on' }));
-      }
-    });
-  });
-
-  btnTStart.addEventListener('click', () => {
-    sfx.unlock();
-    sfx.playClick();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'tournament_start' }));
-    }
-  });
-
-  btnTLaunchNow.addEventListener('click', () => {
-    sfx.unlock();
-    sfx.playClick();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'tournament_next_match' }));
-    }
-  });
-
-  const resetTournamentAction = () => {
-    sfx.playClick();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'tournament_reset' }));
-    }
-  };
-  btnTReset.addEventListener('click', resetTournamentAction);
-  btnTAgain.addEventListener('click', resetTournamentAction);
-
-  btnForfeitP1.addEventListener('click', () => {
-    sfx.playClick();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'tournament_forfeit', slot: 1 }));
-    }
-  });
-  btnForfeitP2.addEventListener('click', () => {
-    sfx.playClick();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'tournament_forfeit', slot: 2 }));
-    }
-  });
-
-  const sendRestart = () => {
-    sfx.unlock();
-    sfx.playClick();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'restart' }));
-    }
-  };
-  btnRestart.addEventListener('click', sendRestart);
-  btnRematch.addEventListener('click', sendRestart);
-
   // ==========================================================================
   // Boot
   // ==========================================================================
-  updateHostControlsUI();
-  loadLanInfo();
+  syncAvatarButtons();
+  syncProfileButtons([], false);
+  if (isTvSpectator) {
+    showScreen('game');
+  }
   connectWS();
   requestAnimationFrame(renderFrame);
 })();

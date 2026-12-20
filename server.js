@@ -176,13 +176,17 @@ function saveStats() {
   }
 }
 
-function getOrCreateStat(profile, avatar = '') {
+function getOrCreateStat(profile, avatar = '', alias = '') {
   const canonical = normalizeProfile(profile);
-  const key = canonical.toLowerCase();
+  const cleanAlias = typeof alias === 'string' ? alias.trim().slice(0, 14) : '';
+  const isNamedGuest = canonical === 'Invité' && cleanAlias.length > 0;
+  const key = isNamedGuest ? `invité:${cleanAlias.toLowerCase()}` : canonical.toLowerCase();
+  const displayName = isNamedGuest ? `${cleanAlias} (Invité)` : canonical;
+
   if (!playerStats[key]) {
     playerStats[key] = {
       profile: canonical,
-      name: canonical,
+      name: displayName,
       lastAvatar: '',
       tournamentsPlayed: 0,
       tournamentsWon: 0,
@@ -193,7 +197,7 @@ function getOrCreateStat(profile, avatar = '') {
     };
   }
   playerStats[key].profile = canonical;
-  playerStats[key].name = canonical;
+  playerStats[key].name = displayName;
   if (avatar && avatar.trim()) {
     playerStats[key].lastAvatar = avatar.trim().slice(0, 16);
   }
@@ -201,7 +205,14 @@ function getOrCreateStat(profile, avatar = '') {
 }
 
 function getLeaderboard() {
-  return ALLOWED_PROFILES.map((prof) => getOrCreateStat(prof))
+  // Always ensure the 4 core family profiles are shown, plus any Invité entries (distinguished by alias)
+  const core = ['Victor', 'Lily', 'Yannick', 'Julie'].map((prof) => getOrCreateStat(prof));
+  const coreKeys = new Set(['victor', 'lily', 'yannick', 'julie']);
+  const guests = Object.entries(playerStats)
+    .filter(([k, v]) => !coreKeys.has(k) && (v.tournamentsPlayed > 0 || v.matchesWon > 0 || v.matchesLost > 0 || k === 'invité'))
+    .map(([, v]) => v);
+
+  return [...core, ...guests]
     .sort((a, b) => {
       if (b.tournamentsWon !== a.tournamentsWon) return b.tournamentsWon - a.tournamentsWon;
       if (b.matchesWon !== a.matchesWon) return b.matchesWon - a.matchesWon;
@@ -209,7 +220,8 @@ function getLeaderboard() {
       const diffA = a.goalsFor - a.goalsAgainst;
       if (diffB !== diffA) return diffB - diffA;
       return b.goalsFor - a.goalsFor;
-    });
+    })
+    .slice(0, 25);
 }
 
 loadStats();
@@ -310,13 +322,20 @@ function generateTournamentBracket() {
   // Spread players across Round 0 so every match has at least p1 (no double-BYE)
   const r0 = rounds[0].matches;
   for (let i = 0; i < firstRoundCount; i++) {
-    r0[i].p1 = { id: shuffled[i].id, profile: shuffled[i].profile, avatar: shuffled[i].avatar, name: shuffled[i].name };
+    r0[i].p1 = {
+      id: shuffled[i].id,
+      profile: shuffled[i].profile,
+      avatar: shuffled[i].avatar,
+      alias: shuffled[i].alias || '',
+      name: shuffled[i].name,
+    };
   }
   for (let i = firstRoundCount; i < shuffled.length; i++) {
     r0[i - firstRoundCount].p2 = {
       id: shuffled[i].id,
       profile: shuffled[i].profile,
       avatar: shuffled[i].avatar,
+      alias: shuffled[i].alias || '',
       name: shuffled[i].name,
     };
   }
@@ -352,7 +371,7 @@ function generateTournamentBracket() {
   slots.p1 = null;
   slots.p2 = null;
   for (const pl of players) {
-    getOrCreateStat(pl.profile, pl.avatar).tournamentsPlayed++;
+    getOrCreateStat(pl.profile, pl.avatar, pl.alias).tournamentsPlayed++;
   }
   saveStats();
   for (const c of clients) {
@@ -451,10 +470,10 @@ function handleTournamentRoundWin(winnerSlot) {
   match.score1 = game.scores.p1;
   match.score2 = game.scores.p2;
 
-  // Record round goals into persistent stats (keyed by canonical profile)
+  // Record round goals into persistent stats (keyed by canonical profile, or invité:alias for guests)
   if (match.p1 && match.p2) {
-    const s1 = getOrCreateStat(match.p1.profile || match.p1.name, match.p1.avatar);
-    const s2 = getOrCreateStat(match.p2.profile || match.p2.name, match.p2.avatar);
+    const s1 = getOrCreateStat(match.p1.profile || match.p1.name, match.p1.avatar, match.p1.alias);
+    const s2 = getOrCreateStat(match.p2.profile || match.p2.name, match.p2.avatar, match.p2.alias);
     s1.goalsFor += game.scores.p1;
     s1.goalsAgainst += game.scores.p2;
     s2.goalsFor += game.scores.p2;
@@ -493,14 +512,14 @@ function finishTournamentMatch(winnerSlot) {
   match.winner = winnerSlot === 1 ? { ...match.p1 } : { ...match.p2 };
   match.status = 'done';
 
-  // Record match win/loss into persistent stats (keyed by canonical profile)
+  // Record match win/loss into persistent stats (keyed by canonical profile, or invité:alias for guests)
   if (match.p1 && match.p2) {
     const winObj = winnerSlot === 1 ? match.p1 : match.p2;
     const loseObj = winnerSlot === 1 ? match.p2 : match.p1;
-    getOrCreateStat(winObj.profile || winObj.name, winObj.avatar).matchesWon++;
-    getOrCreateStat(loseObj.profile || loseObj.name, loseObj.avatar).matchesLost++;
+    getOrCreateStat(winObj.profile || winObj.name, winObj.avatar, winObj.alias).matchesWon++;
+    getOrCreateStat(loseObj.profile || loseObj.name, loseObj.avatar, loseObj.alias).matchesLost++;
     if (!match.nextMatchId) {
-      getOrCreateStat(winObj.profile || winObj.name, winObj.avatar).tournamentsWon++;
+      getOrCreateStat(winObj.profile || winObj.name, winObj.avatar, winObj.alias).tournamentsWon++;
       const formatLabel = tournament.bestOf === 1 ? '1 manche' : tournament.bestOf === 3 ? '2 de 3' : '3 de 5';
       tournamentHistory.unshift({
         date: new Date().toLocaleDateString('fr-CA', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }),
@@ -1294,6 +1313,9 @@ function buildStatePacket() {
       ? findTournamentMatch(tournament.currentMatchId)
       : null;
 
+  const quickP1Name = slots.p1?.displayName || 'Joueur 1';
+  const quickP2Name = slots.p2?.displayName || 'Joueur 2';
+
   return JSON.stringify({
     type: 'state',
     t: Date.now(),
@@ -1304,8 +1326,8 @@ function buildStatePacket() {
     winScore: tournament.active ? tournament.winScore : WIN_SCORE,
     winner: game.winner,
     playerNames: {
-      p1: activeMatch?.p1?.name || 'Joueur 1',
-      p2: activeMatch?.p2?.name || 'Joueur 2',
+      p1: activeMatch?.p1?.name || quickP1Name,
+      p2: activeMatch?.p2?.name || quickP2Name,
     },
     players: {
       p1: Boolean(slots.p1),
@@ -1411,7 +1433,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  let filePath = pathname === '/' ? '/index.html' : pathname;
+  let filePath = pathname === '/' || pathname === '/tv' ? '/index.html' : pathname;
   if (pathname === '/admin' || pathname === '/serveur') {
     filePath = '/admin.html';
   }
@@ -1559,6 +1581,13 @@ wss.on('connection', (ws, req) => {
 
     switch (msg.type) {
       case 'join': {
+        if (msg.profile) {
+          const prof = normalizeProfile(msg.profile);
+          const av = typeof msg.avatar === 'string' ? msg.avatar.trim().slice(0, 4) : '';
+          const al = typeof msg.alias === 'string' ? msg.alias.trim().slice(0, 14) : '';
+          ws.profile = prof;
+          ws.displayName = [av, al || prof].filter(Boolean).join(' ');
+        }
         assignRole(ws, msg.role || 'auto');
         break;
       }
@@ -1647,8 +1676,10 @@ wss.on('connection', (ws, req) => {
 
       case 'tournament_register': {
         const profile = normalizeProfile(msg.profile || msg.name);
-        const avatar = typeof msg.avatar === 'string' ? msg.avatar.trim().slice(0, 16) : '';
-        const displayName = avatar || profile;
+        const avatar = typeof msg.avatar === 'string' ? msg.avatar.trim().slice(0, 4) : '';
+        const alias = typeof msg.alias === 'string' ? msg.alias.trim().slice(0, 14) : '';
+        const displayName = [avatar, alias || profile].filter(Boolean).join(' ');
+        const avatarSummary = [avatar, alias].filter(Boolean).join(' ');
 
         // Reconnect existing player by playerId if possible
         let existing = msg.playerId ? findRosterPlayer(msg.playerId) : null;
@@ -1662,7 +1693,8 @@ wss.on('connection', (ws, req) => {
               tournament.roster.some((p) => p.id !== existing.id && p.connected && p.profile === profile);
             if (!taken) {
               existing.profile = profile;
-              existing.avatar = avatar;
+              existing.avatar = avatarSummary;
+              existing.alias = alias;
               existing.name = displayName;
             }
           }
@@ -1699,7 +1731,7 @@ wss.on('connection', (ws, req) => {
             tournament.active = false;
           }
           const newId = `p_${nextPlayerId++}`;
-          existing = { id: newId, profile, avatar, name: displayName, ws, connected: true };
+          existing = { id: newId, profile, avatar: avatarSummary, alias, name: displayName, ws, connected: true };
           tournament.roster.push(existing);
           ws.playerId = newId;
         }

@@ -1160,6 +1160,50 @@ body {
   color: var(--muted);
 }
 
+.avatar-picker {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+}
+
+.avatar-btn {
+  padding: 8px 0;
+  border-radius: 10px;
+  border: 1.5px solid var(--surface-border);
+  background: rgba(128, 128, 128, 0.12);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.15s ease;
+}
+
+.avatar-btn:active {
+  transform: scale(0.92);
+}
+
+.avatar-btn.selected {
+  border-color: #fbbf24;
+  background: rgba(251, 191, 36, 0.22);
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.3);
+}
+
+.player-preview {
+  text-align: center;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(128, 128, 128, 0.12);
+  border: 1px solid var(--surface-border);
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.tv-footer-link {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+
 
 
 
