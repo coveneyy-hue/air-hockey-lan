@@ -16,7 +16,7 @@
       <header class="lobby-header">
         <div class="logo-badge">🏒 AIR HOCKEY LAN</div>
         <h1>Neon Air Hockey</h1>
-        <p class="subtitle">Multijoueur temps réel 2 joueurs + Pouvoirs</p>
+        <p class="subtitle">Multijoueur temps réel 2 joueurs, Pouvoirs & Tournoi</p>
       </header>
 
       <section class="status-row">
@@ -34,7 +34,10 @@
 
       <section class="role-actions">
         <button class="btn btn-primary btn-lg" data-join="auto">
-          ⚡ Jouer (Auto)
+          ⚡ Match Rapide (1 vs 1)
+        </button>
+        <button class="btn btn-tournament btn-lg" id="btn-open-tournament">
+          🏆 Mode Tournoi (3+ téléphones)
         </button>
         <div class="role-grid">
           <button class="btn btn-p1" data-join="p1">Joueur 1</button>
@@ -77,7 +80,120 @@
         <div class="lan-info">
           <div class="lan-title">Connexion Android (Wi-Fi privé)</div>
           <code id="lan-url">Chargement...</code>
-          <div class="lan-hint">Scanne le QR code ou saisis l'adresse dans Chrome Android</div>
+          <div class="lan-hint">Scanne le QR code depuis chaque téléphone Android</div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ==================== TOURNAMENT SCREEN (REGISTRATION & BRACKET) ==================== -->
+  <div id="tournament-screen" class="screen hidden">
+    <header class="t-header">
+      <button id="btn-t-back" class="icon-btn" title="Retour au menu">←</button>
+      <div class="t-title-wrap">
+        <span class="t-badge">🏆 MODE TOURNOI</span>
+        <span id="t-status-text" class="t-status-text">Inscriptions ouvertes</span>
+      </div>
+      <div class="t-header-actions">
+        <button id="btn-t-watch" class="btn btn-sm btn-ghost hidden">📺 Voir le match</button>
+        <button id="btn-t-reset" class="btn btn-sm btn-ghost hidden">↻ Nouveau</button>
+      </div>
+    </header>
+
+    <div class="t-body">
+      <!-- Registration Panel (shown before tournament starts) -->
+      <section id="t-reg-panel" class="t-panel">
+        <div class="t-reg-form">
+          <input id="t-name-input" type="text" maxlength="16" placeholder="Ton pseudo (ex. Alex)" autocomplete="off" />
+          <button id="btn-t-register" class="btn btn-primary">S'inscrire</button>
+          <button id="btn-t-leave" class="btn btn-ghost hidden">Quitter</button>
+        </div>
+
+        <div class="t-score-row">
+          <span class="option-title" style="margin:0;">Format de série :</span>
+          <div class="t-score-pills">
+            <button class="score-pill active" data-t-bestof="1">1 manche</button>
+            <button class="score-pill" data-t-bestof="3">2 de 3</button>
+            <button class="score-pill" data-t-bestof="5">3 de 5</button>
+          </div>
+        </div>
+
+        <div class="t-score-row">
+          <span class="option-title" style="margin:0;">Points par manche :</span>
+          <div class="t-score-pills">
+            <button class="score-pill" data-t-score="3">3 pts</button>
+            <button class="score-pill active" data-t-score="5">5 pts</button>
+            <button class="score-pill" data-t-score="7">7 pts</button>
+          </div>
+        </div>
+
+        <div class="t-score-row">
+          <span class="option-title" style="margin:0;">Pouvoirs spéciaux :</span>
+          <div class="t-score-pills">
+            <button class="score-pill active" data-t-powers="on">⚡ Activés</button>
+            <button class="score-pill" data-t-powers="off">Classique</button>
+          </div>
+        </div>
+
+        <div class="t-roster-header">
+          <span>Joueurs inscrits (<strong id="t-roster-count">0</strong>)</span>
+          <span class="t-hint">Minimum 2 joueurs — illimité en Wi-Fi</span>
+        </div>
+        <div id="t-roster-list" class="t-roster-list"></div>
+
+        <div class="t-start-bar">
+          <button id="btn-t-start" class="btn btn-tournament btn-lg" disabled>
+            🚀 Lancer le Tournoi
+          </button>
+        </div>
+      </section>
+
+      <!-- Champion Banner -->
+      <section id="t-champion-banner" class="t-champion-banner hidden">
+        <div class="champion-crown">👑</div>
+        <div class="champion-label">CHAMPION DU TOURNOI</div>
+        <div id="t-champion-name" class="champion-name">—</div>
+        <button id="btn-t-again" class="btn btn-primary" style="margin-top:12px;">
+          🔄 Lancer un nouveau tournoi
+        </button>
+      </section>
+
+      <!-- Next / Current Match Banner -->
+      <section id="t-match-banner" class="t-match-banner hidden">
+        <div class="t-match-info">
+          <div id="t-match-round" class="t-match-round">Demi-finale</div>
+          <div id="t-match-vs" class="t-match-vs">Alice vs Bob</div>
+          <div id="t-match-timer" class="t-match-timer">Début dans 4s...</div>
+        </div>
+        <div class="t-match-btns">
+          <button id="btn-t-launch-now" class="btn btn-primary btn-sm">▶ Lancer maintenant</button>
+        </div>
+      </section>
+
+      <!-- Visual Bracket Tree -->
+      <section id="t-bracket-wrap" class="t-bracket-wrap hidden">
+        <div id="t-bracket" class="t-bracket"></div>
+      </section>
+
+      <!-- Persistent Inter-Tournament Leaderboard -->
+      <section id="t-leaderboard-panel" class="t-panel hidden">
+        <div class="t-roster-header">
+          <span>📊 <strong>Classement inter-tournois</strong></span>
+          <span class="t-hint">Sauvegardé sur le PC</span>
+        </div>
+        <div class="lb-table-wrap">
+          <table class="lb-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Joueur</th>
+                <th>🏆</th>
+                <th>V-D</th>
+                <th>Buts</th>
+              </tr>
+            </thead>
+            <tbody id="t-leaderboard-body"></tbody>
+          </table>
         </div>
       </section>
     </div>
@@ -88,6 +204,7 @@
     <header id="top-hud">
       <div class="hud-left">
         <button id="btn-back-lobby" class="icon-btn" title="Retour au lobby">☰</button>
+        <button id="btn-hud-bracket" class="icon-btn icon-btn-gold hidden" title="Voir l'arbre du tournoi">🏆</button>
         <div class="role-tag" id="hud-role-tag">J1</div>
       </div>
 
@@ -101,6 +218,7 @@
           <span class="score-num" id="bottom-score">0</span>
           <span class="score-name" id="bottom-label">TOI</span>
         </div>
+        <span id="series-badge" class="series-badge hidden">0-0</span>
       </div>
 
       <div class="hud-right">
@@ -147,6 +265,10 @@
           <div id="overlay-sub" class="overlay-sub">En attente du deuxième joueur</div>
           <div id="overlay-actions" class="overlay-actions hidden">
             <button id="btn-rematch" class="btn btn-primary">🔄 Rejouer</button>
+          </div>
+          <div id="overlay-forfeit" class="overlay-actions hidden">
+            <button id="btn-forfeit-p1" class="btn btn-sm btn-ghost">Forfait J1</button>
+            <button id="btn-forfeit-p2" class="btn btn-sm btn-ghost">Forfait J2</button>
           </div>
         </div>
       </div>
