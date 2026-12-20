@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="cyber">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#070b1a" />
+  <title>Neon Air Hockey LAN</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- ==================== LOBBY SCREEN ==================== -->
+  <div id="lobby-screen" class="screen">
+    <div class="lobby-card">
+      <header class="lobby-header">
+        <div class="logo-badge">🏒 AIR HOCKEY LAN</div>
+        <h1>Neon Air Hockey</h1>
+        <p class="subtitle">Multijoueur temps réel 2 joueurs + Pouvoirs</p>
+      </header>
+
+      <section class="status-row">
+        <div class="slot-pill" id="slot-p1">
+          <span class="dot"></span>
+          <span class="slot-label">Joueur 1</span>
+          <span class="slot-state">Libre</span>
+        </div>
+        <div class="slot-pill" id="slot-p2">
+          <span class="dot"></span>
+          <span class="slot-label">Joueur 2</span>
+          <span class="slot-state">Libre</span>
+        </div>
+      </section>
+
+      <section class="role-actions">
+        <button class="btn btn-primary btn-lg" data-join="auto">
+          ⚡ Jouer (Auto)
+        </button>
+        <div class="role-grid">
+          <button class="btn btn-p1" data-join="p1">Joueur 1</button>
+          <button class="btn btn-p2" data-join="p2">Joueur 2</button>
+        </div>
+        <button class="btn btn-ghost" data-join="spectator">
+          📺 Mode Table / Spectateur (PC)
+        </button>
+      </section>
+
+      <section class="options-panel">
+        <div class="option-group">
+          <label class="option-title">Thème visuel</label>
+          <div class="theme-picker" id="lobby-theme-picker">
+            <button class="theme-chip active" data-theme-choice="cyber">
+              <span class="swatch swatch-cyber"></span>Néon
+            </button>
+            <button class="theme-chip" data-theme-choice="ice">
+              <span class="swatch swatch-ice"></span>Glace
+            </button>
+            <button class="theme-chip" data-theme-choice="synthwave">
+              <span class="swatch swatch-synthwave"></span>Synth80s
+            </button>
+            <button class="theme-chip" data-theme-choice="lava">
+              <span class="swatch swatch-lava"></span>Lave
+            </button>
+          </div>
+        </div>
+
+        <div class="option-row">
+          <button id="lobby-sound-btn" class="btn btn-sm btn-ghost">🔊 Sons : Activés</button>
+          <button id="lobby-fs-btn" class="btn btn-sm btn-ghost">⛶ Plein écran</button>
+        </div>
+      </section>
+
+      <section class="lan-panel" id="lan-panel">
+        <div class="qr-wrap" id="qr-wrap">
+          <img id="qr-img" alt="QR Code Wi-Fi" />
+        </div>
+        <div class="lan-info">
+          <div class="lan-title">Connexion Android (Wi-Fi privé)</div>
+          <code id="lan-url">Chargement...</code>
+          <div class="lan-hint">Scanne le QR code ou saisis l'adresse dans Chrome Android</div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ==================== GAME SCREEN ==================== -->
+  <div id="game-screen" class="screen hidden">
+    <header id="top-hud">
+      <div class="hud-left">
+        <button id="btn-back-lobby" class="icon-btn" title="Retour au lobby">☰</button>
+        <div class="role-tag" id="hud-role-tag">J1</div>
+      </div>
+
+      <div class="scoreboard">
+        <div class="score-side score-top">
+          <span class="score-name" id="top-label">ADV</span>
+          <span class="score-num" id="top-score">0</span>
+        </div>
+        <span class="score-sep">:</span>
+        <div class="score-side score-bottom">
+          <span class="score-num" id="bottom-score">0</span>
+          <span class="score-name" id="bottom-label">TOI</span>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <span id="ping-badge" class="ping-badge" title="Latence WebSocket">-- ms</span>
+        <button id="btn-theme-cycle" class="icon-btn" title="Changer de thème">🎨</button>
+        <button id="btn-sound-toggle" class="icon-btn" title="Activer/Couper les sons">🔊</button>
+        <button id="btn-fullscreen" class="icon-btn" title="Plein écran">⛶</button>
+        <button id="btn-restart" class="icon-btn icon-btn-accent" title="Redémarrer le match">↻</button>
+      </div>
+    </header>
+
+    <!-- Active Power-Up Bars -->
+    <div id="power-hud">
+      <div id="power-top" class="power-pill hidden">
+        <span class="power-icon"></span>
+        <div class="power-meta">
+          <div class="power-text">
+            <span class="power-name"></span>
+            <span class="power-time"></span>
+          </div>
+          <div class="power-bar"><div class="power-fill"></div></div>
+        </div>
+      </div>
+      <div id="power-bottom" class="power-pill hidden">
+        <span class="power-icon"></span>
+        <div class="power-meta">
+          <div class="power-text">
+            <span class="power-name"></span>
+            <span class="power-time"></span>
+          </div>
+          <div class="power-bar"><div class="power-fill"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Table Canvas Container -->
+    <main id="stage">
+      <canvas id="table-canvas"></canvas>
+
+      <!-- Center Banner (Waiting / Countdown / Goal / Game Over) -->
+      <div id="center-overlay" class="hidden">
+        <div class="overlay-card">
+          <div id="overlay-title" class="overlay-title">En attente...</div>
+          <div id="overlay-sub" class="overlay-sub">En attente du deuxième joueur</div>
+          <div id="overlay-actions" class="overlay-actions hidden">
+            <button id="btn-rematch" class="btn btn-primary">🔄 Rejouer</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/game.js"></script>
+</body>
+</html>

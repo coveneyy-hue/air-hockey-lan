@@ -1,0 +1,989 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { WebSocketServer } = require('ws');
+const QRCode = require('qrcode');
+
+// ============================================================================
+// Configuration
+// ============================================================================
+const PORT = parseInt(process.env.PORT, 10) || 4040;
+const HOST = '0.0.0.0';
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const TICK_RATE = 60;
+const DT = 1 / TICK_RATE;
+const SUBSTEPS = 6;
+const SUB_DT = DT / SUBSTEPS;
+
+// Logical table dimensions (portrait: P2 top, P1 bottom)
+const TABLE_W = 600;
+const TABLE_H = 1000;
+const GOAL_W = 216;
+const GOAL_LEFT = (TABLE_W - GOAL_W) / 2;
+const GOAL_RIGHT = (TABLE_W + GOAL_W) / 2;
+
+const BASE_MALLET_R = 38;
+const XL_MALLET_R = 58;
+const MAIN_PUCK_R = 23;
+const MINI_PUCK_R = 16;
+const ORB_R = 24;
+
+const MAX_PUCK_SPEED = 1480;
+const TURBO_PUCK_SPEED = 1780;
+const PUCK_FRICTION = 0.9955; // per 60Hz frame
+const WALL_RESTITUTION = 0.92;
+const SHIELD_RESTITUTION = 1.06;
+const WIN_SCORE = 7;
+
+const POWERUPS = {
+  xl_mallet: {
+    id: 'xl_mallet',
+    name: 'Maillet XL',
+    duration: 6.5,
+  },
+  shield: {
+    id: 'shield',
+    name: 'Mur bouclier',
+    duration: 6.5,
+  },
+  multi_puck: {
+    id: 'multi_puck',
+    name: 'Multi-rondelle',
+    duration: 7.0,
+  },
+};
+const POWERUP_KEYS = Object.keys(POWERUPS);
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+// ============================================================================
+// Network Helpers
+// ============================================================================
+function getLocalIPs() {
+  const nets = os.networkInterfaces();
+  const candidates = [];
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name]) {
+      if (net.family === 'IPv4' && !net.internal) {
+        candidates.push({ name, address: net.address });
+      }
+    }
+  }
+  // Prefer typical private LAN subnets (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
+  candidates.sort((a, b) => {
+    const score = (ip) => {
+      if (ip.startsWith('192.168.')) return 0;
+      if (ip.startsWith('10.')) return 1;
+      if (ip.startsWith('172.')) return 2;
+      return 3;
+    };
+    return score(a.address) - score(b.address);
+  });
+  return candidates;
+}
+
+const localIPs = getLocalIPs();
+const primaryIP = localIPs.length > 0 ? localIPs[0].address : '127.0.0.1';
+const serverUrl = `http://${primaryIP}:${PORT}`;
+let cachedQrDataUrl = '';
+
+// ============================================================================
+// Game State
+// ============================================================================
+const clients = new Set();
+const slots = {
+  p1: null, // ws
+  p2: null, // ws
+};
+
+let nextPuckId = 1;
+
+function createMallet(player) {
+  return {
+    x: TABLE_W / 2,
+    y: player === 1 ? TABLE_H * 0.8 : TABLE_H * 0.2,
+    tx: TABLE_W / 2, // target x from touch input
+    ty: player === 1 ? TABLE_H * 0.8 : TABLE_H * 0.2,
+    vx: 0,
+    vy: 0,
+    r: BASE_MALLET_R,
+    active: false,
+  };
+}
+
+function createPuck(x, y, vx = 0, vy = 0, isBonus = false) {
+  return {
+    id: nextPuckId++,
+    x,
+    y,
+    vx,
+    vy,
+    r: isBonus ? MINI_PUCK_R : MAIN_PUCK_R,
+    isBonus,
+    lastTouchedBy: 0, // 1 or 2
+  };
+}
+
+const game = {
+  phase: 'waiting', // 'waiting' | 'countdown' | 'playing' | 'goal_pause' | 'gameover'
+  scores: { p1: 0, p2: 0 },
+  winner: 0,
+  countdownTimer: 0,
+  lastCountdownInt: 0,
+  goalPauseTimer: 0,
+  serveTo: 1, // 1 or 2
+  mallets: {
+    1: createMallet(1),
+    2: createMallet(2),
+  },
+  pucks: [createPuck(TABLE_W / 2, TABLE_H / 2)],
+  orb: null, // { x, y, r, type, spawnTime }
+  orbSpawnTimer: 6.5,
+  activePowers: {
+    1: null, // { type, name, remaining, duration }
+    2: null,
+  },
+  events: [], // flushed every tick
+};
+
+function emitEvent(type, data = {}) {
+  game.events.push({ type, ...data });
+}
+
+function clamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+function resetMallets() {
+  game.mallets[1] = createMallet(1);
+  game.mallets[2] = createMallet(2);
+}
+
+function resetPuckForServe(serveToPlayer) {
+  const y = serveToPlayer === 1 ? TABLE_H * 0.62 : TABLE_H * 0.38;
+  game.pucks = [createPuck(TABLE_W / 2, y, 0, 0, false)];
+}
+
+function clearPowers() {
+  game.activePowers[1] = null;
+  game.activePowers[2] = null;
+  game.mallets[1].r = BASE_MALLET_R;
+  game.mallets[2].r = BASE_MALLET_R;
+  game.orb = null;
+  game.orbSpawnTimer = 6.5;
+}
+
+function startCountdown(serveTo = 0) {
+  if (!slots.p1 || !slots.p2) {
+    game.phase = 'waiting';
+    return;
+  }
+  game.phase = 'countdown';
+  game.countdownTimer = 3.0;
+  game.lastCountdownInt = 4;
+  resetMallets();
+  if (serveTo === 1 || serveTo === 2) {
+    resetPuckForServe(serveTo);
+  } else {
+    game.pucks = [createPuck(TABLE_W / 2, TABLE_H / 2, 0, 0, false)];
+  }
+}
+
+function restartMatch() {
+  game.scores.p1 = 0;
+  game.scores.p2 = 0;
+  game.winner = 0;
+  clearPowers();
+  resetMallets();
+  game.pucks = [createPuck(TABLE_W / 2, TABLE_H / 2, 0, 0, false)];
+  emitEvent('match_restart');
+  if (slots.p1 && slots.p2) {
+    startCountdown(0);
+  } else {
+    game.phase = 'waiting';
+  }
+}
+
+function getPlayerCount() {
+  return (slots.p1 ? 1 : 0) + (slots.p2 ? 1 : 0);
+}
+
+function getSpectatorCount() {
+  let count = 0;
+  for (const ws of clients) {
+    if (ws.role === 'spectator') count++;
+  }
+  return count;
+}
+
+function activatePower(player, type, orbX, orbY) {
+  const def = POWERUPS[type];
+  if (!def) return;
+
+  // Reset previous power side-effects for this player
+  if (game.activePowers[player]?.type === 'xl_mallet') {
+    game.mallets[player].r = BASE_MALLET_R;
+  }
+
+  game.activePowers[player] = {
+    type: def.id,
+    name: def.name,
+    remaining: def.duration,
+    duration: def.duration,
+  };
+
+  if (type === 'xl_mallet') {
+    game.mallets[player].r = XL_MALLET_R;
+  } else if (type === 'multi_puck') {
+    // Launch a smaller, fast neon bonus puck toward the opponent's half
+    const dirY = player === 1 ? -1 : 1;
+    const angle = (Math.random() - 0.5) * 0.9;
+    const speed = 780;
+    const bonusPuck = createPuck(
+      orbX,
+      orbY,
+      Math.sin(angle) * speed,
+      Math.cos(angle) * speed * dirY,
+      true
+    );
+    bonusPuck.lastTouchedBy = player;
+    game.pucks.push(bonusPuck);
+
+    // Slight speed boost to main puck too
+    const mainPuck = game.pucks.find((p) => !p.isBonus);
+    if (mainPuck) {
+      mainPuck.vx *= 1.18;
+      mainPuck.vy *= 1.18;
+    }
+  }
+
+  emitEvent('powerup_pickup', {
+    player,
+    powerType: type,
+    powerName: def.name,
+    x: orbX,
+    y: orbY,
+  });
+}
+
+function updatePowers(dt) {
+  for (const p of [1, 2]) {
+    const active = game.activePowers[p];
+    if (!active) continue;
+    active.remaining -= dt;
+    if (active.remaining <= 0) {
+      const endedType = active.type;
+      game.activePowers[p] = null;
+      if (endedType === 'xl_mallet') {
+        game.mallets[p].r = BASE_MALLET_R;
+      } else if (endedType === 'multi_puck') {
+        // Remove bonus pucks if neither player has multi_puck active
+        const other = p === 1 ? 2 : 1;
+        if (game.activePowers[other]?.type !== 'multi_puck') {
+          game.pucks = game.pucks.filter((pk) => !pk.isBonus);
+        }
+      }
+      emitEvent('powerup_end', { player: p, powerType: endedType });
+    }
+  }
+
+  // Spawn orb periodically near center line
+  if (!game.orb) {
+    game.orbSpawnTimer -= dt;
+    if (game.orbSpawnTimer <= 0) {
+      const type = POWERUP_KEYS[Math.floor(Math.random() * POWERUP_KEYS.length)];
+      const x = 115 + Math.random() * (TABLE_W - 230);
+      const y = TABLE_H / 2 + (Math.random() - 0.5) * 140;
+      game.orb = {
+        x,
+        y,
+        r: ORB_R,
+        type,
+        name: POWERUPS[type].name,
+      };
+      emitEvent('powerup_spawn', { powerType: type, x, y });
+    }
+  }
+}
+
+// ============================================================================
+// Physics Engine (60 Hz with 6 substeps)
+// ============================================================================
+function resolveCirclePostCollision(puck, postX, postY) {
+  const dx = puck.x - postX;
+  const dy = puck.y - postY;
+  const distSq = dx * dx + dy * dy;
+  const minDist = puck.r + 5; // post radius = 5
+  if (distSq > 0 && distSq < minDist * minDist) {
+    const dist = Math.sqrt(distSq);
+    const nx = dx / dist;
+    const ny = dy / dist;
+    puck.x = postX + nx * minDist;
+    puck.y = postY + ny * minDist;
+    const vn = puck.vx * nx + puck.vy * ny;
+    if (vn < 0) {
+      puck.vx -= (1 + WALL_RESTITUTION) * vn * nx;
+      puck.vy -= (1 + WALL_RESTITUTION) * vn * ny;
+      emitEvent('wall_hit', {
+        x: postX,
+        y: postY,
+        intensity: clamp(Math.abs(vn) / 900, 0.2, 1),
+      });
+    }
+  }
+}
+
+function stepPhysics() {
+  const frameFriction = Math.pow(PUCK_FRICTION, 1 / SUBSTEPS);
+
+  for (let s = 0; s < SUBSTEPS; s++) {
+    // 1. Move mallets smoothly toward target positions
+    for (const p of [1, 2]) {
+      const m = game.mallets[p];
+      const minY = p === 1 ? TABLE_H / 2 + m.r : m.r;
+      const maxY = p === 1 ? TABLE_H - m.r : TABLE_H / 2 - m.r;
+      const targetX = clamp(m.tx, m.r, TABLE_W - m.r);
+      const targetY = clamp(m.ty, minY, maxY);
+
+      const prevX = m.x;
+      const prevY = m.y;
+
+      // High-responsiveness lerp capped by max mallet speed so it can't tunnel
+      const lerpFactor = 0.42;
+      let nextX = m.x + (targetX - m.x) * lerpFactor;
+      let nextY = m.y + (targetY - m.y) * lerpFactor;
+
+      const maxStep = 2400 * SUB_DT;
+      const stepDx = nextX - m.x;
+      const stepDy = nextY - m.y;
+      const stepDist = Math.hypot(stepDx, stepDy);
+      if (stepDist > maxStep) {
+        nextX = m.x + (stepDx / stepDist) * maxStep;
+        nextY = m.y + (stepDy / stepDist) * maxStep;
+      }
+
+      m.x = clamp(nextX, m.r, TABLE_W - m.r);
+      m.y = clamp(nextY, minY, maxY);
+      m.vx = (m.x - prevX) / SUB_DT;
+      m.vy = (m.y - prevY) / SUB_DT;
+    }
+
+    // 2. Move & collide each puck
+    let scoredBy = 0;
+    let goalX = TABLE_W / 2;
+    let goalY = 0;
+
+    for (let i = 0; i < game.pucks.length; i++) {
+      const pk = game.pucks[i];
+
+      pk.vx *= frameFriction;
+      pk.vy *= frameFriction;
+
+      // Clamp max speed
+      const maxSpd = pk.isBonus ? TURBO_PUCK_SPEED : MAX_PUCK_SPEED;
+      const spd = Math.hypot(pk.vx, pk.vy);
+      if (spd > maxSpd) {
+        const ratio = maxSpd / spd;
+        pk.vx *= ratio;
+        pk.vy *= ratio;
+      }
+
+      pk.x += pk.vx * SUB_DT;
+      pk.y += pk.vy * SUB_DT;
+
+      // Left / Right walls
+      if (pk.x - pk.r < 0) {
+        pk.x = pk.r;
+        pk.vx = Math.abs(pk.vx) * WALL_RESTITUTION;
+        emitEvent('wall_hit', {
+          x: 0,
+          y: pk.y,
+          intensity: clamp(Math.abs(pk.vx) / 900, 0.15, 1),
+        });
+      } else if (pk.x + pk.r > TABLE_W) {
+        pk.x = TABLE_W - pk.r;
+        pk.vx = -Math.abs(pk.vx) * WALL_RESTITUTION;
+        emitEvent('wall_hit', {
+          x: TABLE_W,
+          y: pk.y,
+          intensity: clamp(Math.abs(pk.vx) / 900, 0.15, 1),
+        });
+      }
+
+      const inGoalMouthX = pk.x > GOAL_LEFT + pk.r * 0.25 && pk.x < GOAL_RIGHT - pk.r * 0.25;
+
+      // Shield barriers (protecting P2 at top y=16, P1 at bottom y=TABLE_H-16)
+      if (game.activePowers[2]?.type === 'shield') {
+        const shieldY = 18;
+        if (pk.x > GOAL_LEFT - 12 && pk.x < GOAL_RIGHT + 12 && pk.y - pk.r < shieldY && pk.vy < 0) {
+          pk.y = shieldY + pk.r;
+          pk.vy = Math.abs(pk.vy) * SHIELD_RESTITUTION;
+          if (pk.vy < 420) pk.vy = 420;
+          emitEvent('shield_hit', { player: 2, x: pk.x, y: shieldY });
+        }
+      }
+      if (game.activePowers[1]?.type === 'shield') {
+        const shieldY = TABLE_H - 18;
+        if (pk.x > GOAL_LEFT - 12 && pk.x < GOAL_RIGHT + 12 && pk.y + pk.r > shieldY && pk.vy > 0) {
+          pk.y = shieldY - pk.r;
+          pk.vy = -Math.abs(pk.vy) * SHIELD_RESTITUTION;
+          if (pk.vy > -420) pk.vy = -420;
+          emitEvent('shield_hit', { player: 1, x: pk.x, y: shieldY });
+        }
+      }
+
+      // Top wall / P2 goal
+      if (pk.y - pk.r < 0) {
+        if (!inGoalMouthX) {
+          pk.y = pk.r;
+          pk.vy = Math.abs(pk.vy) * WALL_RESTITUTION;
+          emitEvent('wall_hit', {
+            x: pk.x,
+            y: 0,
+            intensity: clamp(Math.abs(pk.vy) / 900, 0.15, 1),
+          });
+        } else if (pk.y < -pk.r * 0.85) {
+          scoredBy = 1; // P1 scored in top goal
+          goalX = pk.x;
+          goalY = 0;
+          break;
+        }
+      }
+
+      // Bottom wall / P1 goal
+      if (pk.y + pk.r > TABLE_H) {
+        if (!inGoalMouthX) {
+          pk.y = TABLE_H - pk.r;
+          pk.vy = -Math.abs(pk.vy) * WALL_RESTITUTION;
+          emitEvent('wall_hit', {
+            x: pk.x,
+            y: TABLE_H,
+            intensity: clamp(Math.abs(pk.vy) / 900, 0.15, 1),
+          });
+        } else if (pk.y > TABLE_H + pk.r * 0.85) {
+          scoredBy = 2; // P2 scored in bottom goal
+          goalX = pk.x;
+          goalY = TABLE_H;
+          break;
+        }
+      }
+
+      // Goal post corners
+      resolveCirclePostCollision(pk, GOAL_LEFT, 0);
+      resolveCirclePostCollision(pk, GOAL_RIGHT, 0);
+      resolveCirclePostCollision(pk, GOAL_LEFT, TABLE_H);
+      resolveCirclePostCollision(pk, GOAL_RIGHT, TABLE_H);
+
+      // Mallet-Puck collisions
+      for (const p of [1, 2]) {
+        const m = game.mallets[p];
+        const dx = pk.x - m.x;
+        const dy = pk.y - m.y;
+        const distSq = dx * dx + dy * dy;
+        const minDist = pk.r + m.r;
+
+        if (distSq < minDist * minDist) {
+          const dist = Math.sqrt(distSq) || 0.001;
+          const nx = dx / dist;
+          const ny = dy / dist;
+
+          // Separate completely
+          const overlap = minDist - dist;
+          pk.x += nx * (overlap + 0.5);
+          pk.y += ny * (overlap + 0.5);
+
+          // Relative velocity
+          const rvx = pk.vx - m.vx;
+          const rvy = pk.vy - m.vy;
+          const velAlongNormal = rvx * nx + rvy * ny;
+
+          if (velAlongNormal < 0) {
+            const isXL = game.activePowers[p]?.type === 'xl_mallet';
+            const restitution = isXL ? 0.98 : 0.88;
+            const powerMult = isXL ? 1.22 : 1.0;
+
+            const impulse = -(1 + restitution) * velAlongNormal;
+            pk.vx += nx * impulse * powerMult + m.vx * 0.35 * powerMult;
+            pk.vy += ny * impulse * powerMult + m.vy * 0.35 * powerMult;
+
+            // Ensure a minimum crisp bounce speed when actively struck
+            const newSpd = Math.hypot(pk.vx, pk.vy);
+            const malletSpd = Math.hypot(m.vx, m.vy);
+            if (malletSpd > 80 && newSpd < 340) {
+              pk.vx = nx * 360;
+              pk.vy = ny * 360;
+            }
+
+            pk.lastTouchedBy = p;
+
+            emitEvent('paddle_hit', {
+              player: p,
+              x: m.x + nx * m.r,
+              y: m.y + ny * m.r,
+              intensity: clamp((Math.abs(velAlongNormal) + malletSpd * 0.5) / 1100, 0.25, 1),
+            });
+          }
+
+          // Keep puck inside horizontal bounds if pinched against a wall
+          pk.x = clamp(pk.x, pk.r, TABLE_W - pk.r);
+        }
+      }
+
+      // Power-up orb pickup
+      if (game.orb) {
+        const odx = pk.x - game.orb.x;
+        const ody = pk.y - game.orb.y;
+        const oMinDist = pk.r + game.orb.r;
+        if (odx * odx + ody * ody < oMinDist * oMinDist) {
+          let owner = pk.lastTouchedBy;
+          if (owner !== 1 && owner !== 2) {
+            owner = pk.vy < 0 ? 1 : 2;
+          }
+          const orb = game.orb;
+          game.orb = null;
+          game.orbSpawnTimer = 8.5 + Math.random() * 3.5;
+          activatePower(owner, orb.type, orb.x, orb.y);
+        }
+      }
+    }
+
+    if (scoredBy !== 0) {
+      handleGoal(scoredBy, goalX, goalY);
+      return;
+    }
+
+    // 3. Puck-Puck collisions (when Multi-rondelle is active)
+    for (let i = 0; i < game.pucks.length; i++) {
+      for (let j = i + 1; j < game.pucks.length; j++) {
+        const a = game.pucks[i];
+        const b = game.pucks[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const distSq = dx * dx + dy * dy;
+        const minDist = a.r + b.r;
+        if (distSq > 0 && distSq < minDist * minDist) {
+          const dist = Math.sqrt(distSq);
+          const nx = dx / dist;
+          const ny = dy / dist;
+          const overlap = (minDist - dist) / 2;
+          a.x -= nx * overlap;
+          a.y -= ny * overlap;
+          b.x += nx * overlap;
+          b.y += ny * overlap;
+
+          const rvx = b.vx - a.vx;
+          const rvy = b.vy - a.vy;
+          const vn = rvx * nx + rvy * ny;
+          if (vn < 0) {
+            const imp = -1.9 * vn * 0.5;
+            a.vx -= imp * nx;
+            a.vy -= imp * ny;
+            b.vx += imp * nx;
+            b.vy += imp * ny;
+            emitEvent('wall_hit', {
+              x: (a.x + b.x) / 2,
+              y: (a.y + b.y) / 2,
+              intensity: clamp(Math.abs(vn) / 800, 0.25, 1),
+            });
+          }
+        }
+      }
+    }
+  }
+}
+
+function handleGoal(scorer, x, y) {
+  if (scorer === 1) game.scores.p1++;
+  else game.scores.p2++;
+
+  // Clear bonus pucks on goal for a clean face-off
+  game.pucks = game.pucks.filter((pk) => !pk.isBonus);
+
+  emitEvent('goal', {
+    scorer,
+    x,
+    y,
+    scores: { ...game.scores },
+  });
+
+  if (game.scores.p1 >= WIN_SCORE || game.scores.p2 >= WIN_SCORE) {
+    game.phase = 'gameover';
+    game.winner = game.scores.p1 >= WIN_SCORE ? 1 : 2;
+    clearPowers();
+    emitEvent('win', { winner: game.winner, scores: { ...game.scores } });
+  } else {
+    game.phase = 'goal_pause';
+    game.goalPauseTimer = 1.6;
+    game.serveTo = scorer === 1 ? 2 : 1; // Conceding player gets the serve
+  }
+}
+
+// ============================================================================
+// Main 60 Hz Loop
+// ============================================================================
+function tick() {
+  if (game.phase === 'countdown') {
+    game.countdownTimer -= DT;
+    const currentInt = Math.ceil(game.countdownTimer);
+    if (currentInt !== game.lastCountdownInt && currentInt > 0) {
+      game.lastCountdownInt = currentInt;
+      emitEvent('countdown', { value: currentInt });
+    }
+    if (game.countdownTimer <= 0) {
+      game.phase = 'playing';
+      emitEvent('countdown', { value: 0 }); // GO!
+    }
+  } else if (game.phase === 'playing') {
+    updatePowers(DT);
+    stepPhysics();
+  } else if (game.phase === 'goal_pause') {
+    game.goalPauseTimer -= DT;
+    if (game.goalPauseTimer <= 0) {
+      if (slots.p1 && slots.p2) {
+        resetPuckForServe(game.serveTo);
+        game.phase = 'playing';
+        emitEvent('serve', { player: game.serveTo });
+      } else {
+        game.phase = 'waiting';
+      }
+    }
+  }
+
+  broadcastState();
+  game.events = [];
+}
+
+function buildStatePacket() {
+  return JSON.stringify({
+    type: 'state',
+    t: Date.now(),
+    phase: game.phase,
+    countdown: Math.max(0, Math.ceil(game.countdownTimer)),
+    scores: game.scores,
+    winScore: WIN_SCORE,
+    winner: game.winner,
+    players: {
+      p1: Boolean(slots.p1),
+      p2: Boolean(slots.p2),
+      spectators: getSpectatorCount(),
+    },
+    mallets: {
+      1: {
+        x: Math.round(game.mallets[1].x * 10) / 10,
+        y: Math.round(game.mallets[1].y * 10) / 10,
+        r: game.mallets[1].r,
+      },
+      2: {
+        x: Math.round(game.mallets[2].x * 10) / 10,
+        y: Math.round(game.mallets[2].y * 10) / 10,
+        r: game.mallets[2].r,
+      },
+    },
+    pucks: game.pucks.map((pk) => ({
+      id: pk.id,
+      x: Math.round(pk.x * 10) / 10,
+      y: Math.round(pk.y * 10) / 10,
+      vx: Math.round(pk.vx),
+      vy: Math.round(pk.vy),
+      r: pk.r,
+      isBonus: pk.isBonus,
+    })),
+    orb: game.orb
+      ? {
+          x: Math.round(game.orb.x),
+          y: Math.round(game.orb.y),
+          r: game.orb.r,
+          type: game.orb.type,
+          name: game.orb.name,
+        }
+      : null,
+    powers: {
+      1: game.activePowers[1]
+        ? {
+            type: game.activePowers[1].type,
+            name: game.activePowers[1].name,
+            remaining: Math.max(0, Math.round(game.activePowers[1].remaining * 100) / 100),
+            duration: game.activePowers[1].duration,
+          }
+        : null,
+      2: game.activePowers[2]
+        ? {
+            type: game.activePowers[2].type,
+            name: game.activePowers[2].name,
+            remaining: Math.max(0, Math.round(game.activePowers[2].remaining * 100) / 100),
+            duration: game.activePowers[2].duration,
+          }
+        : null,
+    },
+    events: game.events,
+  });
+}
+
+function broadcastState() {
+  if (clients.size === 0) return;
+  const payload = buildStatePacket();
+  for (const ws of clients) {
+    if (ws.readyState === 1) {
+      ws.send(payload);
+    }
+  }
+}
+
+// ============================================================================
+// HTTP Server (Static files + /api/info)
+// ============================================================================
+const server = http.createServer((req, res) => {
+  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const pathname = urlObj.pathname;
+
+  if (pathname === '/api/info') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(
+      JSON.stringify({
+        ip: primaryIP,
+        ips: localIPs,
+        port: PORT,
+        url: serverUrl,
+        qrDataUrl: cachedQrDataUrl,
+        players: {
+          p1: Boolean(slots.p1),
+          p2: Boolean(slots.p2),
+          spectators: getSpectatorCount(),
+        },
+      })
+    );
+    return;
+  }
+
+  let filePath = pathname === '/' ? '/index.html' : pathname;
+  // Prevent directory traversal
+  const resolved = path.normalize(path.join(PUBLIC_DIR, filePath));
+  if (!resolved.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+
+  fs.readFile(resolved, (err, data) => {
+    if (err) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('404 Not Found');
+      return;
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+    });
+    res.end(data);
+  });
+});
+
+// ============================================================================
+// WebSocket Server
+// ============================================================================
+const wss = new WebSocketServer({ server });
+
+function assignRole(ws, requestedRole) {
+  // Release previous slot if switching roles
+  if (ws.role === 'p1' && slots.p1 === ws) slots.p1 = null;
+  if (ws.role === 'p2' && slots.p2 === ws) slots.p2 = null;
+
+  let assigned = 'spectator';
+
+  if (requestedRole === 'p1') {
+    if (!slots.p1) {
+      slots.p1 = ws;
+      assigned = 'p1';
+    } else if (!slots.p2) {
+      slots.p2 = ws;
+      assigned = 'p2';
+    }
+  } else if (requestedRole === 'p2') {
+    if (!slots.p2) {
+      slots.p2 = ws;
+      assigned = 'p2';
+    } else if (!slots.p1) {
+      slots.p1 = ws;
+      assigned = 'p1';
+    }
+  } else if (requestedRole === 'auto') {
+    if (!slots.p1) {
+      slots.p1 = ws;
+      assigned = 'p1';
+    } else if (!slots.p2) {
+      slots.p2 = ws;
+      assigned = 'p2';
+    } else {
+      assigned = 'spectator';
+    }
+  } else {
+    assigned = 'spectator';
+  }
+
+  ws.role = assigned;
+
+  ws.send(
+    JSON.stringify({
+      type: 'assigned',
+      role: assigned,
+      table: { w: TABLE_W, h: TABLE_H, goalW: GOAL_W },
+    })
+  );
+
+  // Start match automatically when both players are connected
+  if (slots.p1 && slots.p2 && game.phase === 'waiting') {
+    startCountdown(0);
+  }
+}
+
+wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.role = 'spectator';
+  clients.add(ws);
+
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+
+  ws.on('message', (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+
+    if (!msg || typeof msg.type !== 'string') return;
+
+    switch (msg.type) {
+      case 'join': {
+        assignRole(ws, msg.role || 'auto');
+        break;
+      }
+
+      case 'input': {
+        if (ws.role !== 'p1' && ws.role !== 'p2') return;
+        const pNum = ws.role === 'p1' ? 1 : 2;
+        if (typeof msg.x === 'number' && typeof msg.y === 'number' && Number.isFinite(msg.x) && Number.isFinite(msg.y)) {
+          game.mallets[pNum].tx = msg.x;
+          game.mallets[pNum].ty = msg.y;
+          game.mallets[pNum].active = true;
+        }
+        break;
+      }
+
+      case 'ping': {
+        if (ws.readyState === 1) {
+          ws.send(JSON.stringify({ type: 'pong', t: msg.t }));
+        }
+        break;
+      }
+
+      case 'restart': {
+        restartMatch();
+        break;
+      }
+
+      default:
+        break;
+    }
+  });
+
+  ws.on('close', () => {
+    clients.delete(ws);
+    let playerLeft = false;
+    if (slots.p1 === ws) {
+      slots.p1 = null;
+      playerLeft = true;
+    }
+    if (slots.p2 === ws) {
+      slots.p2 = null;
+      playerLeft = true;
+    }
+
+    if (playerLeft && (game.phase === 'playing' || game.phase === 'countdown' || game.phase === 'goal_pause')) {
+      game.phase = 'waiting';
+      emitEvent('player_disconnected');
+    }
+  });
+
+  ws.on('error', () => {
+    // Handled cleanly by close
+  });
+});
+
+// Dead-connection cleanup heartbeat every 10s
+const heartbeatInterval = setInterval(() => {
+  for (const ws of clients) {
+    if (!ws.isAlive) {
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 10000);
+
+// Start authoritative 60 Hz physics loop
+const physicsInterval = setInterval(tick, Math.round(1000 / TICK_RATE));
+
+// ============================================================================
+// Startup
+// ============================================================================
+async function start() {
+  try {
+    cachedQrDataUrl = await QRCode.toDataURL(serverUrl, {
+      margin: 2,
+      width: 240,
+      color: { dark: '#0f172a', light: '#ffffff' },
+    });
+  } catch (err) {
+    console.warn('Impossible de générer le QR code image :', err.message);
+  }
+
+  server.listen(PORT, HOST, async () => {
+    console.clear();
+    console.log('==============================================================');
+    console.log('   🏒  NEON AIR HOCKEY LAN — SERVEUR AUTORITAIRE (60 Hz)  🏒');
+    console.log('==============================================================');
+    console.log(`  URL locale (PC)       : http://localhost:${PORT}`);
+    console.log(`  URL Wi-Fi (Android)   : ${serverUrl}`);
+    if (localIPs.length > 1) {
+      console.log('  Autres interfaces IP  :');
+      for (const item of localIPs.slice(1)) {
+        console.log(`    - http://${item.address}:${PORT} (${item.name})`);
+      }
+    }
+    console.log(`  Port TCP à ouvrir     : ${PORT} (Pare-feu Windows, profil Privé)`);
+    console.log('--------------------------------------------------------------');
+    console.log('  Scanne ce QR code depuis les téléphones Android :');
+    console.log('');
+    try {
+      const asciiQr = await QRCode.toString(serverUrl, { type: 'terminal', small: true });
+      console.log(asciiQr);
+    } catch {
+      console.log(`  -> Ouvre ${serverUrl} sur les téléphones Android.`);
+    }
+    console.log('==============================================================');
+  });
+}
+
+process.on('SIGINT', () => {
+  clearInterval(physicsInterval);
+  clearInterval(heartbeatInterval);
+  wss.close();
+  server.close(() => process.exit(0));
+});
+
+start();

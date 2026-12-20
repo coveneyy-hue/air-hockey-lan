@@ -1,0 +1,13 @@
+{
+  "name": "neon-air-hockey-lan",
+  "version": "1.0.0",
+  "description": "Jeu d'air hockey multijoueur temps réel à 2 joueurs sur Android via serveur local Node.js autoritaire (WebSocket + HTML5 Canvas)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.0"
+  }
+}
